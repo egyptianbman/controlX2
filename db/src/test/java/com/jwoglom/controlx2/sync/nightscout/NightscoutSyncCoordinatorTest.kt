@@ -164,7 +164,7 @@ class NightscoutSyncCoordinatorTest {
         // start-1 so the `seqId > cursor` filter still includes it.
         assertTrue(
             "Oldest event in retroactive range must be re-uploaded",
-            api.treatments.any { it.syncIdentifier == "101" && it.eventType == "Sensor Change" }
+            api.treatments.any { it.syncIdentifier == "101" && it.eventType == "Sensor Start" }
         )
         assertEquals(3, api.treatments.size)
     }

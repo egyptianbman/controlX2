@@ -566,7 +566,7 @@ class NightscoutPipelineIntegrationTest {
     }
 
     @Test
-    fun fullPipeline_suspension_uploadedAsZeroRateBasal() = runBlocking {
+    fun fullPipeline_suspension_uploadedAsPumpSuspend() = runBlocking {
         val now = LocalDateTime.now()
         val items = listOf(
             buildHistoryLogItem(4001, now.minusMinutes(20),
@@ -574,7 +574,7 @@ class NightscoutPipelineIntegrationTest {
         )
         items.forEach { historyLogRepo.insert(it) }
 
-        val config = buildConfig(enabledProcessors = setOf(ProcessorType.BASAL_SUSPENSION))
+        val config = buildConfig(enabledProcessors = setOf(ProcessorType.BASAL_RESUME))
         val coordinator = buildCoordinator(config)
         val result = coordinator.syncAll()
 
@@ -584,14 +584,12 @@ class NightscoutPipelineIntegrationTest {
         val type = object : TypeToken<List<Map<String, Any>>>() {}.type
         val treatments: List<Map<String, Any>> = gson.fromJson(treatmentRequests[0].body, type)
 
-        assertEquals("Temp Basal", treatments[0]["eventType"])
-        assertEquals(0.0, treatments[0]["rate"])
-        assertEquals(0.0, treatments[0]["absolute"])
+        assertEquals("Pump Suspend", treatments[0]["eventType"])
         assertTrue((treatments[0]["reason"] as String).contains("suspended"))
     }
 
     @Test
-    fun fullPipeline_resume_uploadedAsNote() = runBlocking {
+    fun fullPipeline_resume_uploadedAsPumpResume() = runBlocking {
         val now = LocalDateTime.now()
         val items = listOf(
             buildHistoryLogItem(5001, now.minusMinutes(10),
@@ -609,7 +607,7 @@ class NightscoutPipelineIntegrationTest {
         val type = object : TypeToken<List<Map<String, Any>>>() {}.type
         val treatments: List<Map<String, Any>> = gson.fromJson(treatmentRequests[0].body, type)
 
-        assertEquals("Note", treatments[0]["eventType"])
+        assertEquals("Pump Resume", treatments[0]["eventType"])
         assertTrue((treatments[0]["reason"] as String).contains("resumed"))
     }
 
@@ -895,7 +893,7 @@ class NightscoutPipelineIntegrationTest {
         ).forEach { historyLogRepo.insert(it) }
 
         val config = buildConfig(
-            enabledProcessors = setOf(ProcessorType.BASAL_SUSPENSION, ProcessorType.BASAL_RESUME)
+            enabledProcessors = setOf(ProcessorType.BASAL_RESUME)
         )
         val coordinator = buildCoordinator(config)
         val result = coordinator.syncAll()
@@ -905,8 +903,11 @@ class NightscoutPipelineIntegrationTest {
 
         // Both suspension and resume should produce treatment requests
         val treatmentRequests = server.requestsForPath("/api/v1/treatments")
-        // Could be 1 or 2 requests (batched or separate) depending on processor ordering
-        assertTrue(treatmentRequests.isNotEmpty())
+        // INTENTIONAL: suspend + resume MUST arrive as a single batched request. One processor
+        // (BASAL_RESUME) now handles both event types and uploads in one uploadTreatments() call.
+        // Two requests here would reintroduce the batch-split that made Nocturne render the
+        // suspension as one continuous ~30-day span (the root cause of the reported bug).
+        assertEquals(1, treatmentRequests.size)
 
         val type = object : TypeToken<List<Map<String, Any>>>() {}.type
         val allTreatments = treatmentRequests.flatMap { req ->
@@ -914,10 +915,9 @@ class NightscoutPipelineIntegrationTest {
         }
         assertEquals(2, allTreatments.size)
 
-        val suspension = allTreatments.first { it["eventType"] == "Temp Basal" }
-        assertEquals(0.0, suspension["rate"])
+        val suspension = allTreatments.first { it["eventType"] == "Pump Suspend" }
 
-        val resume = allTreatments.first { it["eventType"] == "Note" }
+        val resume = allTreatments.first { it["eventType"] == "Pump Resume" }
         assertTrue((resume["reason"] as String).contains("resumed"))
     }
 

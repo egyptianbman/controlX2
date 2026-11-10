@@ -13,6 +13,8 @@ import com.jwoglom.controlx2.sync.nightscout.models.NightscoutStateSpan
 import com.jwoglom.controlx2.sync.nightscout.models.NightscoutTreatment
 import com.jwoglom.pumpx2.pump.messages.response.historyLog.CgmStartSessionHistoryLog
 import com.jwoglom.pumpx2.pump.messages.response.historyLog.CgmStopSessionHistoryLog
+import com.jwoglom.pumpx2.pump.messages.response.historyLog.CgmJoinSessionG7HistoryLog
+import com.jwoglom.pumpx2.pump.messages.response.historyLog.CgmStopSessionG7HistoryLog
 import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -55,6 +57,11 @@ class ProcessCGMSessionTest {
 
     private fun sensorStop(seq: Long): HistoryLogItem =
         HistoryLogItem(CgmStopSessionHistoryLog(4_242L, seq, 0, 0, 0, 0, 0))
+    private fun sensorJoinG7(seq: Long): HistoryLogItem =
+        HistoryLogItem(CgmJoinSessionG7HistoryLog(4_242L, seq, 0, 0))
+
+    private fun sensorStopG7(seq: Long): HistoryLogItem =
+        HistoryLogItem(CgmStopSessionG7HistoryLog(4_242L, seq, 0, 0, 0, 0, 0, 0))
 
     private fun process(logs: List<HistoryLogItem>, config: NightscoutSyncConfig = NightscoutSyncConfig()): List<NightscoutTreatment> {
         val api = CapturingApi()
@@ -64,11 +71,11 @@ class ProcessCGMSessionTest {
     }
 
     @Test
-    fun sensorInsertion_uploadsAsSensorChange() {
+    fun sensorInsertion_uploadsAsSensorStart() {
         val treatments = process(listOf(sensorStart(100L)))
 
         assertEquals(1, treatments.size)
-        assertEquals("Sensor Change", treatments[0].eventType)
+        assertEquals("Sensor Start", treatments[0].eventType)
     }
 
     @Test
@@ -80,17 +87,40 @@ class ProcessCGMSessionTest {
     }
 
     @Test
-    fun bothEndpoints_ofOneSwap_uploadTwoSensorChangeEvents() {
+    fun bothEndpoints_ofOneSwap_uploadsOneSensorStartOneSensorChange() {
         val treatments = process(listOf(sensorStop(102L), sensorStart(103L)))
 
         assertEquals(2, treatments.size)
-        assertTrue(treatments.all { it.eventType == "Sensor Change" })
+        assertEquals(setOf("Sensor Start", "Sensor Change"), treatments.map { it.eventType }.toSet())
     }
 
     @Test
     fun emptyInput_uploadsNothing() {
         val treatments = process(emptyList())
         assertTrue(treatments.isEmpty())
+    }
+
+    @Test
+    fun sensorJoinG7_uploadsAsSensorStart() {
+        val treatments = process(listOf(sensorJoinG7(105L)))
+
+        assertEquals(1, treatments.size)
+        assertEquals("Sensor Start", treatments[0].eventType)
+    }
+
+    @Test
+    fun sensorStopG7_uploadsAsSensorChange() {
+        val treatments = process(listOf(sensorStopG7(106L)))
+
+        assertEquals(1, treatments.size)
+        assertEquals("Sensor Change", treatments[0].eventType)
+    }
+
+    @Test
+    fun treatmentsCarryNoNotesByDefault() {
+        // includeNotes is off by default; no notes are emitted unless the user opts in.
+        val treatments = process(listOf(sensorStart(107L), sensorStop(108L)))
+        assertTrue(treatments.all { it.notes == null })
     }
 
     @Test

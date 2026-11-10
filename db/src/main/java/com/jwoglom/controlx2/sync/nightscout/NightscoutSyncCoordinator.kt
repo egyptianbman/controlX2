@@ -31,12 +31,12 @@ class NightscoutSyncCoordinator(
         ProcessorType.CGM_READING to ProcessCGMReading(nightscoutApi, historyLogRepo),
         ProcessorType.BOLUS to ProcessBolus(nightscoutApi, historyLogRepo, processorStateDao),
         ProcessorType.BASAL to ProcessBasal(nightscoutApi, historyLogRepo),
-        ProcessorType.BASAL_SUSPENSION to ProcessBasalSuspension(nightscoutApi, historyLogRepo),
         ProcessorType.BASAL_RESUME to ProcessBasalResume(nightscoutApi, historyLogRepo),
         ProcessorType.ALARM to ProcessAlarm(nightscoutApi, historyLogRepo),
         ProcessorType.CGM_SESSION to ProcessCGMSession(nightscoutApi, historyLogRepo),
         ProcessorType.USER_MODE to ProcessUserMode(nightscoutApi, historyLogRepo),
         ProcessorType.CARTRIDGE to ProcessCartridge(nightscoutApi, historyLogRepo),
+        ProcessorType.CARTRIDGE_SWAP to ProcessCartridgeSwap(nightscoutApi, historyLogRepo),
         ProcessorType.CARB to ProcessCarb(nightscoutApi, historyLogRepo),
         ProcessorType.DEVICE_STATUS to ProcessDeviceStatus(nightscoutApi, historyLogRepo)
     )
@@ -46,12 +46,12 @@ class NightscoutSyncCoordinator(
         ProcessorType.CGM_READING,
         ProcessorType.BOLUS,
         ProcessorType.BASAL,
-        ProcessorType.BASAL_SUSPENSION,
         ProcessorType.BASAL_RESUME,
         ProcessorType.ALARM,
         ProcessorType.CGM_SESSION,
         ProcessorType.USER_MODE,
         ProcessorType.CARTRIDGE,
+        ProcessorType.CARTRIDGE_SWAP,
         ProcessorType.CARB,
         ProcessorType.DEVICE_STATUS
     )

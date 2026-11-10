@@ -8,12 +8,12 @@ enum class ProcessorType(val displayName: String) {
     CGM_READING("CGM Readings"),
     BOLUS("Bolus"),
     BASAL("Basal"),
-    BASAL_SUSPENSION("Basal Suspension"),
     BASAL_RESUME("Basal Resume"),
     ALARM("Alarms"),
     CGM_ALERT("CGM Alerts"),
     CGM_SESSION("CGM Sessions"),
     USER_MODE("User Mode"),
+    CARTRIDGE_SWAP("Cartridge Swap"),
     CARTRIDGE("Cartridge"),
     CARB("Carbs"),
     DEVICE_STATUS("Device Status");
