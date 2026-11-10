@@ -12,6 +12,7 @@ enum class ProcessorType(val displayName: String) {
     BASAL_RESUME("Basal Resume"),
     ALARM("Alarms"),
     CGM_ALERT("CGM Alerts"),
+    CGM_SESSION("CGM Sessions"),
     USER_MODE("User Mode"),
     CARTRIDGE("Cartridge"),
     CARB("Carbs"),

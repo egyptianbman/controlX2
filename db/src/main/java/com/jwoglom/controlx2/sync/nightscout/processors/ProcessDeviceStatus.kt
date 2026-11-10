@@ -91,7 +91,7 @@ class ProcessDeviceStatus(
             1
         } else {
             Timber.e("${processorName()}: Upload failed: ${result.exceptionOrNull()}")
-            0
+            throw result.exceptionOrNull() ?: IllegalStateException("${processorName()}: Upload failed")
         }
     }
 }

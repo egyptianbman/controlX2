@@ -61,7 +61,7 @@ class ProcessAlarm(
         val result = nightscoutApi.uploadTreatments(treatments)
         return result.getOrElse {
             Timber.e(it, "${processorName()}: Upload failed")
-            0
+            throw it
         }
     }
 

@@ -34,7 +34,7 @@ class NightscoutSyncCoordinator(
         ProcessorType.BASAL_SUSPENSION to ProcessBasalSuspension(nightscoutApi, historyLogRepo),
         ProcessorType.BASAL_RESUME to ProcessBasalResume(nightscoutApi, historyLogRepo),
         ProcessorType.ALARM to ProcessAlarm(nightscoutApi, historyLogRepo),
-        ProcessorType.CGM_ALERT to ProcessCGMAlert(nightscoutApi, historyLogRepo),
+        ProcessorType.CGM_SESSION to ProcessCGMSession(nightscoutApi, historyLogRepo),
         ProcessorType.USER_MODE to ProcessUserMode(nightscoutApi, historyLogRepo),
         ProcessorType.CARTRIDGE to ProcessCartridge(nightscoutApi, historyLogRepo),
         ProcessorType.CARB to ProcessCarb(nightscoutApi, historyLogRepo),
@@ -49,7 +49,7 @@ class NightscoutSyncCoordinator(
         ProcessorType.BASAL_SUSPENSION,
         ProcessorType.BASAL_RESUME,
         ProcessorType.ALARM,
-        ProcessorType.CGM_ALERT,
+        ProcessorType.CGM_SESSION,
         ProcessorType.USER_MODE,
         ProcessorType.CARTRIDGE,
         ProcessorType.CARB,
@@ -337,23 +337,24 @@ class NightscoutSyncCoordinator(
         return startSeqId to endSeqId
     }
     /**
-     * Reset every per-processor cursor (and the global fallback) to below [belowSeqId] so a
-     * retroactive re-send re-processes and re-uploads the selected range instead of skipping data
-     * the cursors already marked done. maxProcessedBolusId is cleared so combo/dual boluses in the
-     * range resend their start entry.
+     * Reset every per-processor cursor (and the global fallback) to one below [belowSeqId] so a
+     * retroactive re-send re-processes and re-uploads the whole selected range. The candidate
+     * filter is `seqId > cursor`, so a cursor at `belowSeqId` would drop the oldest event in the
+     * range; `belowSeqId - 1` includes it. maxProcessedBolusId is cleared so combo/dual boluses in
+     * the range resend their start entry.
      */
     private suspend fun resetCursorsForRetroactive(belowSeqId: Long) {
         for (state in processorStateDao.getAll()) {
             processorStateDao.upsert(
                 NightscoutProcessorState(
                     processorType = state.processorType,
-                    lastProcessedSeqId = belowSeqId,
+                    lastProcessedSeqId = belowSeqId - 1,
                     lastSuccessTime = null,
                     maxProcessedBolusId = 0
                 )
             )
         }
-        syncStateDao.updateLastProcessed(belowSeqId, LocalDateTime.now())
+        syncStateDao.updateLastProcessed(belowSeqId - 1, LocalDateTime.now())
     }
 }
 

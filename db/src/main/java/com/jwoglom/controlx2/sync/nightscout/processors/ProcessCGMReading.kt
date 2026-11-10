@@ -79,7 +79,7 @@ class ProcessCGMReading(
         val result = nightscoutApi.uploadEntries(entries)
         return result.getOrElse {
             Timber.e(it, "${processorName()}: Upload failed")
-            0
+            throw it
         }
     }
 
