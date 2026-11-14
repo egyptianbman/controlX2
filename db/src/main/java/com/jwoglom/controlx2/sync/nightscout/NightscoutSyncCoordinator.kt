@@ -7,6 +7,7 @@ import com.jwoglom.controlx2.db.nightscout.NightscoutSyncStateDao
 import com.jwoglom.controlx2.db.nightscout.NightscoutSyncState
 import com.jwoglom.controlx2.sync.nightscout.api.NightscoutApi
 import com.jwoglom.controlx2.sync.nightscout.models.NightscoutProfile
+import com.jwoglom.controlx2.sync.nightscout.models.ProfileDiffer
 import com.jwoglom.controlx2.sync.nightscout.processors.*
 import kotlinx.coroutines.flow.first
 import timber.log.Timber
@@ -243,6 +244,24 @@ class NightscoutSyncCoordinator(
         if (!config.enabled || !config.isValid()) {
             Timber.d("Nightscout sync disabled or invalid, skipping profile upload")
             return false
+        }
+
+        // Dedup: only upload if Nocturne's current profiles differ from the local pump profile.
+        // controlX2 has no profile-read endpoint, so GET /api/v1/profile and semantically diff the
+        // profiles we own (+ defaultProfile). Nocturne reassembles the store and adds server
+        // fields, so we compare content, not timestamps/bytes. Fail open on read error: a failed
+        // read must never drop a needed profile upload.
+        val remoteResult = nightscoutApi.getProfiles()
+        if (remoteResult.isSuccess) {
+            val remote = remoteResult.getOrNull()
+            if (remote != null && !ProfileDiffer.profilesDiffer(profile, remote)) {
+                Timber.d("Profile unchanged on Nocturne, skipping upload")
+                return false
+            }
+        } else {
+            Timber.w(
+                "Profile read failed (${remoteResult.exceptionOrNull()?.message}, uploading anyway)"
+            )
         }
 
         return try {

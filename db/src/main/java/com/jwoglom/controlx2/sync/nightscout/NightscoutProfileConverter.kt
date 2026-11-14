@@ -5,8 +5,10 @@ import com.jwoglom.controlx2.sync.nightscout.models.ProfileStore
 import com.jwoglom.controlx2.sync.nightscout.models.TimeValue
 import com.jwoglom.pumpx2.pump.messages.builders.IDPManager
 import com.jwoglom.pumpx2.pump.messages.models.InsulinUnit
-import java.time.LocalDateTime
+import com.jwoglom.pumpx2.pump.messages.response.currentStatus.IDPSegmentResponse
 import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
 /**
@@ -15,7 +17,19 @@ import java.time.format.DateTimeFormatter
 object NightscoutProfileConverter {
 
     /**
-     * Convert the active IDPManager profile to a NightscoutProfile.
+     * Stable document id for the controlX2-uploaded profile document. Kept constant so re-syncs
+     * update the same Nocturne document in place (idempotent) instead of forking new profile docs.
+     */
+    const val PROFILE_DOCUMENT_ID = "controlx2"
+
+    /**
+     * Convert ALL IDPManager profiles into a single Nightscout-compatible document.
+     *
+     * Nocturne expects one document with a `store` Dictionary keyed by profile name and
+     * `defaultProfile` naming the active one; it decomposes each store entry into V4 rows and
+     * selects the current profile from the newest document. Sending every profile nested by name
+     * (not just the active one) keeps custom profiles visible and keeps `defaultProfile` resolving
+     * to a key that actually exists in `store`.
      *
      * @param idpManager A complete IDPManager with profile data
      * @return NightscoutProfile ready for upload, or null if data is insufficient
@@ -24,12 +38,41 @@ object NightscoutProfileConverter {
         if (!idpManager.isComplete) return null
 
         val activeProfile = idpManager.activeProfile ?: return null
-        val segments = activeProfile.segments ?: return null
-        if (segments.isEmpty()) return null
+        val activeSegments = activeProfile.segments ?: return null
+        if (activeSegments.isEmpty()) return null
 
-        val profileName = activeProfile.idpSettingsResponse?.name ?: "Default"
         val timezone = ZoneId.systemDefault().id
+        // startDate is Nocturne's authoritative "applies from" (drives version ordering / when-in
+        // force); send UTC with a consistent mills so the doc is always in force at sync time.
+        val now = ZonedDateTime.now(ZoneOffset.UTC)
+        val startDate = now.format(DateTimeFormatter.ISO_INSTANT)
+        val mills = now.toInstant().toEpochMilli()
 
+        val store = LinkedHashMap<String, ProfileStore>()
+        var activeName = activeProfile.idpSettingsResponse?.name ?: "Default"
+
+        for (profile in idpManager.profiles) {
+            val segments = profile.segments ?: continue
+            if (segments.isEmpty()) continue
+            val name = profile.idpSettingsResponse?.name ?: "Default"
+            store[name] = buildProfileStore(segments, timezone)
+            if (profile.idpId == activeProfile.idpId) activeName = name
+        }
+
+        return NightscoutProfile(
+            id = PROFILE_DOCUMENT_ID,
+            defaultProfile = activeName,
+            store = store,
+            startDate = startDate,
+            mills = mills,
+            createdAt = startDate
+        )
+    }
+
+    private fun buildProfileStore(
+        segments: List<IDPSegmentResponse>,
+        timezone: String
+    ): ProfileStore {
         val basalRates = mutableListOf<TimeValue>()
         val carbRatios = mutableListOf<TimeValue>()
         val sensitivities = mutableListOf<TimeValue>()
@@ -72,7 +115,7 @@ object NightscoutProfileConverter {
             ))
         }
 
-        val store = ProfileStore(
+        return ProfileStore(
             dia = 5.0,  // Tandem pumps use 5h DIA for Control-IQ
             timezone = timezone,
             units = "mg/dl",
@@ -81,16 +124,6 @@ object NightscoutProfileConverter {
             basal = basalRates,
             targetLow = targetLows,
             targetHigh = targetHighs
-        )
-
-        val now = LocalDateTime.now().atZone(ZoneId.systemDefault())
-            .format(DateTimeFormatter.ISO_INSTANT)
-
-        return NightscoutProfile(
-            defaultProfile = profileName,
-            store = mapOf(profileName to store),
-            startDate = now,
-            createdAt = now
         )
     }
 

@@ -12,6 +12,8 @@ import com.jwoglom.controlx2.sync.nightscout.models.NightscoutAnnouncement
 import com.jwoglom.controlx2.sync.nightscout.models.NightscoutDeviceStatus
 import com.jwoglom.controlx2.sync.nightscout.models.NightscoutEntry
 import com.jwoglom.controlx2.sync.nightscout.models.NightscoutProfile
+import com.jwoglom.controlx2.sync.nightscout.models.ProfileStore
+import com.jwoglom.controlx2.sync.nightscout.models.TimeValue
 import com.jwoglom.controlx2.sync.nightscout.models.NightscoutStateSpan
 import com.jwoglom.controlx2.sync.nightscout.models.NightscoutTreatment
 import com.jwoglom.pumpx2.pump.messages.helpers.Dates
@@ -71,6 +73,11 @@ class NightscoutSyncCoordinatorTest {
         override var onChunkProgress: ((items: Int) -> Unit)? = null
         val treatments = mutableListOf<NightscoutTreatment>()
 
+        // Profile-dedup test hooks: the profiles Nocturne's GET /api/v1/profile returns, and how
+        // many times the coordinator attempted a PUT.
+        var profilesResult: Result<List<NightscoutProfile>> = Result.success(emptyList())
+        var uploadAttempts = 0
+
         override suspend fun uploadEntries(entries: List<NightscoutEntry>): Result<Int> = Result.success(0)
         override suspend fun uploadTreatments(treatments: List<NightscoutTreatment>): Result<Int> {
             this.treatments.addAll(treatments)
@@ -79,7 +86,12 @@ class NightscoutSyncCoordinatorTest {
         override suspend fun uploadDeviceStatus(status: NightscoutDeviceStatus): Result<Boolean> = Result.success(true)
         override suspend fun getLastEntries(count: Int): Result<List<NightscoutEntry>> = Result.success(emptyList())
         override suspend fun getLastTreatment(eventType: String): Result<NightscoutTreatment?> = Result.success(null)
-        override suspend fun uploadProfile(profile: NightscoutProfile): Result<Boolean> = Result.success(true)
+        override suspend fun uploadProfile(profile: NightscoutProfile): Result<Boolean> {
+            uploadAttempts++
+            return Result.success(true)
+        }
+        override suspend fun getProfiles(): Result<List<NightscoutProfile>> =
+            profilesResult
         override suspend fun getAnnouncements(count: Int): Result<List<NightscoutAnnouncement>> = Result.success(emptyList())
         override suspend fun getAnnouncementsSince(sinceTimestamp: Long?, sinceId: String?, count: Int): Result<List<NightscoutAnnouncement>> =
             Result.success(emptyList())
@@ -167,5 +179,65 @@ class NightscoutSyncCoordinatorTest {
             api.treatments.any { it.syncIdentifier == "101" && it.eventType == "Sensor Start" }
         )
         assertEquals(3, api.treatments.size)
+    }
+
+    private fun pumpProfile(
+        basalRate: Double = 0.8,
+        defaultProfile: String = "Default",
+    ): NightscoutProfile = NightscoutProfile(
+        id = "controlx2",
+        defaultProfile = defaultProfile,
+        store = mapOf(
+            "Default" to ProfileStore(
+                dia = 5.0,
+                timezone = "America/New_York",
+                units = "mg/dl",
+                carbRatio = listOf(TimeValue("00:00", 15.0, 0)),
+                sensitivity = listOf(TimeValue("00:00", 50.0, 0)),
+                basal = listOf(TimeValue("00:00", basalRate, 0)),
+                targetLow = listOf(TimeValue("00:00", 100.0, 0)),
+                targetHigh = listOf(TimeValue("00:00", 120.0, 0))
+            )
+        ),
+        startDate = "2024-01-01T00:00:00Z"
+    )
+
+    @Test
+    fun uploadProfile_skipsUploadWhenNocturneAlreadyHasSameProfile() = runBlocking {
+        val local = pumpProfile()
+        val api = CapturingApi().apply { profilesResult = Result.success(listOf(local)) }
+        val coordinator = coordinator(emptyList(), api, FakeProcessorStateDao(), FakeSyncStateDao())
+
+        val uploaded = coordinator.uploadProfile(local)
+
+        assertFalse("Profile unchanged on Nocturne must not upload", uploaded)
+        assertEquals("No PUT should be attempted when profiles match", 0, api.uploadAttempts)
+    }
+
+    @Test
+    fun uploadProfile_uploadsWhenNocturneProfileDiffers() = runBlocking {
+        val local = pumpProfile()
+        val api = CapturingApi().apply { profilesResult = Result.success(listOf(pumpProfile(basalRate = 0.9))) }
+        val coordinator = coordinator(emptyList(), api, FakeProcessorStateDao(), FakeSyncStateDao())
+
+        val uploaded = coordinator.uploadProfile(local)
+
+        assertTrue("Profile differs on Nocturne must upload", uploaded)
+        assertEquals("One PUT should be attempted when profiles differ", 1, api.uploadAttempts)
+    }
+
+    @Test
+    fun uploadProfile_uploadsWhenProfileReadFails() = runBlocking {
+        val local = pumpProfile()
+        val api = CapturingApi().apply {
+            profilesResult = Result.failure(IllegalStateException("profile read down"))
+        }
+        val coordinator = coordinator(emptyList(), api, FakeProcessorStateDao(), FakeSyncStateDao())
+
+        val uploaded = coordinator.uploadProfile(local)
+
+        // Fail open: a failed read must never drop a needed profile upload.
+        assertTrue("A failed profile read must not suppress the upload", uploaded)
+        assertEquals("One PUT should still be attempted on read failure", 1, api.uploadAttempts)
     }
 }

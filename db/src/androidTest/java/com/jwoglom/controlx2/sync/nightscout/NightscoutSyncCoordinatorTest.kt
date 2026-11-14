@@ -13,6 +13,7 @@ import com.jwoglom.controlx2.sync.nightscout.models.NightscoutEntry
 import com.jwoglom.controlx2.sync.nightscout.models.NightscoutProfile
 import com.jwoglom.controlx2.sync.nightscout.models.NightscoutTreatment
 import com.jwoglom.controlx2.sync.nightscout.models.NightscoutAnnouncement
+import com.jwoglom.controlx2.sync.nightscout.models.NightscoutStateSpan
 import com.jwoglom.controlx2.sync.nightscout.models.NightscoutDeviceStatus
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -294,6 +295,8 @@ class MockNightscoutApi : NightscoutApi {
     override suspend fun uploadProfile(profile: NightscoutProfile): Result<Boolean> {
         return Result.success(true)
     }
+    override suspend fun getProfiles(): Result<List<NightscoutProfile>> =
+        Result.success(emptyList())
 
     override suspend fun getLastEntries(count: Int): Result<List<NightscoutEntry>> {
         return Result.success(uploadedEntries.takeLast(count))
@@ -316,6 +319,14 @@ class MockNightscoutApi : NightscoutApi {
     ): Result<List<NightscoutAnnouncement>> {
         return Result.success(emptyList())
     }
+    override suspend fun getActivePumpModeSpans(): Result<List<NightscoutStateSpan>> =
+        Result.success(emptyList())
+
+    override suspend fun createStateSpan(span: NightscoutStateSpan): Result<NightscoutStateSpan> =
+        Result.success(span)
+
+    override suspend fun closeStateSpan(id: String, endMills: Long): Result<Boolean> =
+        Result.success(true)
 
     fun reset() {
         uploadedEntries.clear()

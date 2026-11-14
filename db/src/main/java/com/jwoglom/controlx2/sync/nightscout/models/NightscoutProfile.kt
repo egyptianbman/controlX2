@@ -4,13 +4,16 @@ import com.google.gson.annotations.SerializedName
 
 /**
  * Nightscout profile
- * API endpoint: POST /api/v1/profile
+ * API endpoint: PUT /api/v1/profile
  *
  * Represents the pump's insulin delivery profile for Nightscout display.
  * Uses the time-indexed array format for basal rates and the simple format
  * for other settings.
  */
 data class NightscoutProfile(
+    @SerializedName("_id")
+    val id: String? = null,
+
     @SerializedName("defaultProfile")
     val defaultProfile: String = "Default",
 
@@ -19,6 +22,9 @@ data class NightscoutProfile(
 
     @SerializedName("startDate")
     val startDate: String,
+
+    @SerializedName("mills")
+    val mills: Long? = null,
 
     @SerializedName("created_at")
     val createdAt: String? = null

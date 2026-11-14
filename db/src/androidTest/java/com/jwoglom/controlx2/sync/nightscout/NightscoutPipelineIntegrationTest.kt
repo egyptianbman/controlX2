@@ -1408,15 +1408,15 @@ class NightscoutPipelineIntegrationTest {
         assertTrue("Profile upload should succeed", success)
 
         val profileRequests = server.requestsForPath("/api/v1/profile")
-        assertEquals("One request to profile endpoint", 1, profileRequests.size)
-        assertEquals("POST", profileRequests[0].method)
+        // Dedup: a GET reads current profiles first, then a PUT uploads because the test server
+        // returns "[]" (empty), so the owned profile is missing and an upload is warranted.
+        val putRequests = profileRequests.filter { it.method == "PUT" }
+        assertEquals("One PUT request to profile endpoint", 1, putRequests.size)
 
-        // Parse the uploaded profile JSON and verify structure
-        val listType = object : TypeToken<List<Map<String, Any>>>() {}.type
-        val profiles: List<Map<String, Any>> = gson.fromJson(profileRequests[0].body, listType)
-        assertEquals(1, profiles.size)
-
-        val uploaded = profiles[0]
+        // Parse the uploaded profile JSON and verify structure. The profile is sent as a single
+        // document body (PUT /api/v1/profile), not wrapped in a list.
+        val mapType = object : TypeToken<Map<String, Any>>() {}.type
+        val uploaded: Map<String, Any> = gson.fromJson(putRequests[0].body, mapType)
         assertEquals("Default", uploaded["defaultProfile"])
         assertEquals("2024-12-12T00:00:00.000Z", uploaded["startDate"])
 

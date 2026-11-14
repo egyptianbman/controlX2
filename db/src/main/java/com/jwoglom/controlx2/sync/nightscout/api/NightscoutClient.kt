@@ -109,11 +109,40 @@ class NightscoutClient(
     override suspend fun uploadProfile(profile: NightscoutProfile): Result<Boolean> {
         return withContext(Dispatchers.IO) {
             try {
-                post("/api/v1/profile", listOf(profile))
+                // PUT not POST: Nocturne's PUT path (ReplaceDocumentAsync) deletes V4 rows for store
+                // entries absent from the incoming doc, so a pump profile removed after the first
+                // sync clears instead of lingering as an orphan. POST (DecomposeBatchAsync) only
+                // upserts the entries present and leaves stale rows behind.
+                put("/api/v1/profile", profile)
                 Timber.d("Uploaded profile to Nightscout")
                 Result.success(true)
             } catch (e: Exception) {
                 Timber.e(e, "Failed to upload profile to Nightscout")
+                Result.failure(e)
+            }
+        }
+    }
+
+    override suspend fun getProfiles(): Result<List<NightscoutProfile>> {
+        return withContext(Dispatchers.IO) {
+            try {
+                // GET /api/v1/profile returns the current projected state as a JSON array of
+                // profile documents. Field names match NightscoutProfile/ProfileStore, so Gson
+                // deserializes directly. Used to diff before upload (dedup).
+                val json = get("/api/v1/profile")
+                val listType = object : TypeToken<List<NightscoutProfile>>() {}.type
+                val profiles: List<NightscoutProfile> = gson.fromJson(json, listType) ?: emptyList()
+                Timber.d("Fetched ${profiles.size} profiles from Nightscout")
+                Result.success(profiles)
+            } catch (e: NightscoutAuthException) {
+                Timber.w(e, "Nocturne auth failed while fetching profiles")
+                Result.failure(e)
+            } catch (e: JsonSyntaxException) {
+                val wrapped = IllegalArgumentException("Malformed profiles response", e)
+                Timber.e(wrapped)
+                Result.failure(wrapped)
+            } catch (e: Exception) {
+                Timber.e(e, "Failed to fetch profiles from Nightscout")
                 Result.failure(e)
             }
         }

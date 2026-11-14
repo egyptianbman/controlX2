@@ -63,6 +63,18 @@ interface NightscoutApi {
     suspend fun uploadProfile(profile: NightscoutProfile): Result<Boolean>
 
     /**
+     * Read every profile currently stored on Nightscout.
+     *
+     * GET /api/v1/profile (Nightscout-compatible; requires the therapy.read scope). Returns the
+     * current projected state as a list of profile documents. controlX2 owns exactly one document
+     * (_id="controlx2") whose `store` is keyed by profile name, so callers diff the profiles they
+     * own against the local pump profile before uploading (dedup). The default is fail-open
+     * (empty list): a client that does not override it sees "no remote profiles" and uploads, so
+     * existing mocks need no change and a read failure must never drop a needed upload.
+     */
+    suspend fun getProfiles(): Result<List<NightscoutProfile>> = Result.success(emptyList())
+
+    /**
      * Get latest announcements
      * GET /api/v1/treatments?find[eventType]=Announcement&count=N
      */

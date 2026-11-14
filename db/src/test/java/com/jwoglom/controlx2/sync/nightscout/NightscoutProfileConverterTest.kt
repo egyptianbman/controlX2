@@ -59,4 +59,83 @@ class NightscoutProfileConverterTest {
         val idpManager = com.jwoglom.pumpx2.pump.messages.builders.IDPManager()
         assertNull(NightscoutProfileConverter.convert(idpManager))
     }
+    /**
+     * Build a complete IDPManager with the given profiles (in slot order). The first profile occupies
+     * slot 0, which pumpX2 treats as the active profile. Slot IDs equal each profile's position so
+     * they are valid indices -- pumpX2 indexes getIdpSlotIds() by getActiveIdpSlotId().
+     */
+    private fun completeIdpManagerWithProfiles(vararg names: String): com.jwoglom.pumpx2.pump.messages.builders.IDPManager {
+        val idpManager = com.jwoglom.pumpx2.pump.messages.builders.IDPManager()
+        val slotIds = (0 until 7).map { i -> if (i < names.size) i else -1 }.toIntArray()
+        idpManager.processMessage(
+            com.jwoglom.pumpx2.pump.messages.response.currentStatus.ProfileStatusResponse(
+                names.size, slotIds[0], slotIds[1], slotIds[2], slotIds[3], slotIds[4], slotIds[5], 0
+            )
+        )
+        val numSegments = 4
+        for ((index, name) in names.withIndex()) {
+            idpManager.processMessage(
+                com.jwoglom.pumpx2.pump.messages.response.currentStatus.IDPSettingsResponse(
+                    index, name, numSegments, 120, 500, true
+                )
+            )
+            for (i in 0 until numSegments) {
+                idpManager.processMessage(
+                    com.jwoglom.pumpx2.pump.messages.response.currentStatus.IDPSegmentResponse(
+                        index, i, i * 60, 1000, 1000L, 100, 50, 0
+                    )
+                )
+            }
+        }
+        return idpManager
+    }
+
+    @Test
+    fun testConvert_nestsAllProfilesWithActiveDefault() {
+        // Two profiles; slot 0 ("Baseline") is the active profile.
+        val idpManager = completeIdpManagerWithProfiles(
+            "Baseline",
+            "Exercise"
+        )
+        assertTrue(idpManager.isComplete)
+
+        val profile = NightscoutProfileConverter.convert(idpManager)
+        assertNotNull(profile)
+
+        // Stable document id -> re-syncs update the same Nocturne doc in place.
+        assertEquals("controlx2", profile!!.id)
+
+        // Every pump profile is nested by name in store, not just the active one.
+        assertEquals(setOf("Baseline", "Exercise"), profile.store.keys.toSet())
+
+        // defaultProfile names the active profile, which must be a key present in store.
+        assertEquals("Baseline", profile.defaultProfile)
+        assertTrue("Baseline" in profile.store)
+
+        // mills set for Nocturne version ordering; startDate/createdAt ISO UTC.
+        assertNotNull(profile.mills)
+        assertNotNull(profile.startDate)
+        assertNotNull(profile.createdAt)
+
+        // Each nested profile carries segment rows.
+        for (store in profile.store.values) {
+            assertFalse(store.basal.isEmpty())
+            assertFalse(store.carbRatio.isEmpty())
+            assertFalse(store.sensitivity.isEmpty())
+            assertFalse(store.targetLow.isEmpty())
+            assertFalse(store.targetHigh.isEmpty())
+        }
+    }
+
+    @Test
+    fun testConvert_singleProfileStillNestedWithDefault() {
+        val idpManager = completeIdpManagerWithProfiles("Baseline")
+        val profile = NightscoutProfileConverter.convert(idpManager)
+        assertNotNull(profile)
+
+        assertEquals("controlx2", profile!!.id)
+        assertEquals(setOf("Baseline"), profile.store.keys.toSet())
+        assertEquals("Baseline", profile.defaultProfile)
+        assertTrue("Baseline" in profile.store)
+    }
 }
