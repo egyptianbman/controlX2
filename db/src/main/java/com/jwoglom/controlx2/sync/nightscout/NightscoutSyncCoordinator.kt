@@ -318,13 +318,25 @@ class NightscoutSyncCoordinator(
             )
         }
 
-        // Case 2: Resume from last processed (IGNORES lookbackHours changes!)
+        // Case 2: Resume from the slowest registered processor (IGNORES lookbackHours changes!)
         if (syncState.lastProcessedSeqId > 0) {
-            val startSeqId = syncState.lastProcessedSeqId + 1
+            // The global cursor advances every run even when a processor's upload failed (its
+            // per-processor cursor is held back for retry). Resuming from the global cursor would
+            // strand that failed window forever, so the range must start below the slowest
+            // REGISTERED processor's cursor. Rows for removed processors (e.g. the old
+            // CGM_ALERT/BASAL_SUSPENSION) are excluded so a frozen cursor can't pin the range;
+            // healthy processors skip the re-scanned range via their own seqId > cursor filter.
+            val registeredNames = processorMap.keys.map { it.name }.toSet()
+            val slowestCursor = processorStateDao.getAll()
+                .filter { it.processorType in registeredNames }
+                .map { it.lastProcessedSeqId }
+                .minOrNull()
+                ?: syncState.lastProcessedSeqId
+            val startSeqId = slowestCursor + 1
             val latestLog = historyLogRepo.getLatest(pumpSid).first()
             val endSeqId = latestLog?.seqId ?: Long.MAX_VALUE
 
-            Timber.d("Resuming from lastProcessedSeqId=${syncState.lastProcessedSeqId}")
+            Timber.d("Resuming from slowest cursor=$slowestCursor (global=${syncState.lastProcessedSeqId})")
             return startSeqId to endSeqId
         }
 

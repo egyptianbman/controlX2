@@ -156,6 +156,37 @@ class NightscoutSyncCoordinatorTest {
     }
 
     @Test
+    fun failedProcessor_backlogRetriedOnNextSync() {
+        val logs = mutableListOf(
+            sensorLog(101L, LocalDateTime.of(2026, 11, 1, 9, 0)),
+            sensorLog(102L, LocalDateTime.of(2026, 11, 2, 9, 0))
+        )
+        val api = CapturingApi()
+        val processorDao = FakeProcessorStateDao().apply {
+            states["CGM_SESSION"] = NightscoutProcessorState("CGM_SESSION", lastProcessedSeqId = 100L)
+        }
+        val syncStateDao = FakeSyncStateDao().apply { state = NightscoutSyncState(lastProcessedSeqId = 100L) }
+
+        // Run 1: upload fails -> CGM_SESSION cursor held at 100, global advances to 102.
+        api.treatResult = { Result.failure(IllegalStateException("upload down")) }
+        runBlocking { coordinator(logs, api, processorDao, syncStateDao).syncAll() }
+        assertEquals(102L, syncStateDao.state?.lastProcessedSeqId)
+        assertEquals(100L, processorDao.states["CGM_SESSION"]?.lastProcessedSeqId)
+
+        // Run 2: a new log arrives and the upload works. The failed backlog (101, 102) must be
+        // re-included in the range and re-uploaded, not stranded by the advanced global cursor.
+        api.treatments.clear()
+        api.treatResult = { Result.success(it.size) }
+        logs.add(sensorLog(103L, LocalDateTime.of(2026, 11, 3, 9, 0)))
+        runBlocking { coordinator(logs, api, processorDao, syncStateDao).syncAll() }
+
+        val synced = api.treatments.map { it.syncIdentifier }.toSet()
+        assertTrue("Failed backlog must be retried, got: $synced", synced.containsAll(listOf("101", "102")))
+        assertTrue("New log must sync too, got: $synced", "103" in synced)
+        assertEquals(103L, processorDao.states["CGM_SESSION"]?.lastProcessedSeqId)
+    }
+
+    @Test
     fun retroactiveRange_includesOldestEvent() {
         val t1 = LocalDateTime.of(2026, 11, 1, 9, 0)
         val t3 = LocalDateTime.of(2026, 11, 8, 9, 0)
