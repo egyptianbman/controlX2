@@ -177,6 +177,42 @@ class CommService : Service(), CommServiceCallbacks {
         }
     }
 
+    // --- Stuck reconnect detection ---
+    // If we haven't been able to connect to the pump for longer than the threshold,
+    // schedule a service restart to reset everything. This handles cases where BLE
+    // auto-reconnect keeps failing (e.g. auth retry limit hit during setup) and the
+    // phone is stuck in a "reconnecting" state.
+    private val reconnectRestartThresholdMs: Long = 1000L * 60 * 2L // 2 minutes
+    private var reconnectRestartPending = false
+    private val reconnectRestartTask = object : Runnable {
+        override fun run() {
+            pumpCommHandler?.let { handler ->
+                if (!handler.isConnected) {
+                    val lastConnect = pumpCommState.lastSuccessfulConnectTime
+                    if (lastConnect != null) {
+                        val elapsed = System.currentTimeMillis() - lastConnect.toEpochMilli()
+                        if (elapsed > reconnectRestartThresholdMs) {
+                            Timber.w("Stuck reconnect detected (last connect ${elapsed / 1000}s ago); scheduling service restart")
+                            rescheduleRestartIfEnabled()
+                            reconnectRestartPending = true
+                        }
+                    }
+                }
+            }
+            serviceLooper?.let { looper ->
+                Handler(looper).postDelayed(this, 30_000) // check every 30 seconds
+            }
+        }
+    }
+
+    /**
+     * Cancels any pending reconnect restart. Called when we successfully reconnect
+     * so a stale restart doesn't fire after the phone has recovered.
+     */
+    private fun cancelReconnectRestart() {
+        reconnectRestartPending = false
+    }
+
     fun isPumpReadyForHistoryFetch(): Boolean {
         return pumpCommHandler?.isPumpReadyForHistoryFetch() == true
     }
@@ -191,6 +227,15 @@ class CommService : Service(), CommServiceCallbacks {
             AppVersionCheck(applicationContext)
         }
     }
+
+    init {
+        serviceLooper?.let { looper ->
+            Handler(looper).postDelayed(periodicUpdateTask, periodicUpdateIntervalMs())
+            Handler(looper).postDelayed(reconnectRestartTask, 30_000)
+        }
+    }
+
+
 
     override fun onCreate() {
         super.onCreate()
@@ -475,6 +520,7 @@ class CommService : Service(), CommServiceCallbacks {
 
     // --- Sync/dispatch callbacks ---
     override fun onPumpConnectedSync(pumpSid: Int) {
+        cancelReconnectRestart()
         val ctx = applicationContext
         NightscoutSyncWorker.startIfEnabled(ctx, ctx.getSharedPreferences("controlx2", Context.MODE_PRIVATE), pumpSid)
     }

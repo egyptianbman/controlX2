@@ -18,6 +18,15 @@ class PumpCommState {
     val historyLogCache: MutableMap<Long, HistoryLog> =
         Collections.synchronizedMap(mutableMapOf())
     var lastTimeSinceReset: TimeSinceResetResponse? = null
+    /**
+     * Timestamp of the last successful pump connection. Used to detect when we've
+     * been unable to reconnect for longer than the restart threshold — a stuck
+     * state where BLE auto-reconnect keeps failing (e.g. auth retry limit hit
+     * during setup) and a service restart is needed to reset everything.
+     *
+     * Only updated on onPumpConnected; never on disconnect.
+     */
+    var lastSuccessfulConnectTime: Instant? = null
 
     /**
      * Checks if a debug-prompt response was expected for this characteristic+opCode,

@@ -93,6 +93,13 @@ class PumpCommHandler(
     fun isPumpReadyForHistoryFetch(): Boolean {
         return currentSession?.isActive == true
     }
+
+    /**
+     * Whether the pump is currently connected. Used by CommService to detect when
+     * we've been unable to reconnect for longer than the restart threshold.
+     */
+    val isConnected: Boolean
+        get() = if (this::pump.isInitialized) pump.isConnected else false
     /**
      * Release the BLE wake lock. Called by CommService.onDestroy() as a safety net so the
      * lock is never held past the handler's lifetime if onPumpDisconnected did not fire.
@@ -453,6 +460,7 @@ class PumpCommHandler(
             this@PumpCommHandler.currentSession = session
 
             isConnected = true
+            callbacks.pumpCommState.lastSuccessfulConnectTime = Instant.now()
             Timber.i("service initializeConnection: $this")
             callbacks.sendWearCommMessage(MessagePaths.FROM_PUMP_PUMP_CONNECTED,
                 peripheral.name!!.toByteArray()
