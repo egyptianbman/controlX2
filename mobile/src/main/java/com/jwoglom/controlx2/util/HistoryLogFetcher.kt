@@ -50,7 +50,9 @@ class HistoryLogFetcher(
     private val progressCallback: ((HistoryLogSyncProgress) -> Unit)? = null,
     private val requestDelayMs: Long = 1000,
     private val pollIntervalMs: Long = 500,
-    private val fetchGroupTimeoutMs: Long = FetchGroupTimeoutMs.toLong()
+    private val fetchGroupTimeoutMs: Long = FetchGroupTimeoutMs.toLong(),
+    // Called after a fetch completes; null means no post-fetch action.
+    private val syncAfterFetchCallback: (() -> Unit)? = null,
 ) : PumpHistoryLogFetcher {
     private var recentSeqIds = LruCache<Long, Long>(256)
     private var latestSeqId: Long = 0
@@ -67,7 +69,8 @@ class HistoryLogFetcher(
         pumpSession: PumpSession,
         autoFetchEnabled: () -> Boolean = { true },
         broadcastCallback: ((HistoryLogItem) -> Unit)? = null,
-        progressCallback: ((HistoryLogSyncProgress) -> Unit)? = null
+        progressCallback: ((HistoryLogSyncProgress) -> Unit)? = null,
+        syncAfterFetchCallback: (() -> Unit)? = null
     ) : this(
         historyLogRepo = historyLogRepo,
         pumpSid = pumpSid,
@@ -75,7 +78,8 @@ class HistoryLogFetcher(
         autoFetchEnabled = autoFetchEnabled,
         canRequest = { pumpSession.isActive },
         broadcastCallback = broadcastCallback,
-        progressCallback = progressCallback
+        progressCallback = progressCallback,
+        syncAfterFetchCallback = syncAfterFetchCallback
     )
 
     override fun cancel() {
@@ -263,7 +267,7 @@ class HistoryLogFetcher(
             publishSyncProgress(syncTarget, syncBaseline, startId, message.lastSequenceNum)
             Timber.i("HistoryLogFetcher.onStatusResponse: completed, fetched $missingIdsTotal")
             val finalDbCount = historyLogRepo.getCount(pumpSid).firstOrNull() ?: 0
-            Timber.i("HistoryLogFetcher.onStatusResponse: completed, ${finalDbCount - dbCount} actual: $dbCount -> $finalDbCount")
+            syncAfterFetchCallback?.invoke()
         }
     }
 

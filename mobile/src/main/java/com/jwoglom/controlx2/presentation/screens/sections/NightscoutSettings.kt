@@ -46,6 +46,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import com.jwoglom.controlx2.sync.nightscout.NightscoutSyncConfig
+import com.jwoglom.controlx2.Prefs
 import com.jwoglom.controlx2.sync.nightscout.NightscoutSyncStatusStore
 import com.jwoglom.controlx2.sync.nightscout.ProcessorType
 import com.jwoglom.controlx2.sync.nightscout.NightscoutSyncWorker
@@ -243,16 +244,45 @@ fun NightscoutSettings(
                 Divider()
             }
 
-            // Sync Interval
+            // Sync after fetch
             item {
                 ListItem(
-                    headlineContent = { Text("Sync Interval") },
-                    supportingContent = { Text("${config.syncIntervalMinutes} minutes") },
+                    headlineContent = { Text("Sync after fetch") },
+                    supportingContent = {
+                        Text(
+                            "Trigger a Nightscout sync immediately after pump data is fetched " +
+                            "into the local DB. Reduces end-to-end latency to NightScout " +
+                            "when the pump refresh interval is long."
+                        )
+                    },
+                    trailingContent = {
+                        Checkbox(
+                            checked = config.syncAfterFetch,
+                            onCheckedChange = null
+                        )
+                    },
                     modifier = Modifier.clickable {
-                        showIntervalDialog = true
+                        val newConfig = config.copy(syncAfterFetch = !config.syncAfterFetch)
+                        config = newConfig
+                        NightscoutSyncConfig.save(prefs, newConfig)
+                        Prefs(context).setNightscoutSyncAfterFetch(newConfig.syncAfterFetch)
                     }
                 )
                 Divider()
+            }
+
+            // Sync Interval (hidden when sync-after-fetch is enabled)
+            if (!config.syncAfterFetch) {
+                item {
+                    ListItem(
+                        headlineContent = { Text("Sync Interval") },
+                        supportingContent = { Text("${config.syncIntervalMinutes} minutes") },
+                        modifier = Modifier.clickable {
+                            showIntervalDialog = true
+                        }
+                    )
+                    Divider()
+                }
             }
 
             // NightScout sync progress

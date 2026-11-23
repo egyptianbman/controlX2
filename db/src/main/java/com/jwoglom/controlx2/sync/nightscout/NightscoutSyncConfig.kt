@@ -32,9 +32,15 @@ data class NightscoutSyncConfig(
     val includeNotes: Boolean = false,
 
     // Phone battery percentage (populated at sync time, not persisted)
-    val uploaderBattery: Int? = null
+    val uploaderBattery: Int? = null,
+
+    // Trigger a Nightscout sync immediately after pump data is fetched into the local DB.
+    // Useful for reducing end-to-end latency to NightScout when the pump refresh interval
+    // is long.
+    val syncAfterFetch: Boolean = false,
 ) {
     companion object {
+        private const val PREF_SYNC_AFTER_FETCH = "nightscout_sync_after_fetch"
         private const val PREF_ENABLED = "nightscout_enabled"
         private const val PREF_URL = "nightscout_url"
         private const val PREF_API_SECRET = "nightscout_api_secret"
@@ -63,7 +69,8 @@ data class NightscoutSyncConfig(
                 enabledProcessors = enabledProcessors,
                 syncIntervalMinutes = prefs.getInt(PREF_SYNC_INTERVAL, 15),
                 initialLookbackHours = prefs.getInt(PREF_INITIAL_LOOKBACK, 24),
-                includeNotes = prefs.getBoolean(PREF_INCLUDE_NOTES, false)
+                includeNotes = prefs.getBoolean(PREF_INCLUDE_NOTES, false),
+                syncAfterFetch = prefs.getBoolean(PREF_SYNC_AFTER_FETCH, false)
             )
         }
 
@@ -82,6 +89,7 @@ data class NightscoutSyncConfig(
                 putInt(PREF_SYNC_INTERVAL, config.syncIntervalMinutes)
                 putInt(PREF_INITIAL_LOOKBACK, config.initialLookbackHours)
                 putBoolean(PREF_INCLUDE_NOTES, config.includeNotes)
+                putBoolean(PREF_SYNC_AFTER_FETCH, config.syncAfterFetch)
             }
         }
     }

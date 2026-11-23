@@ -181,6 +181,19 @@ class Prefs(val context: Context) {
     }
 
     /**
+     * Whether to trigger a Nightscout sync immediately after pump data is fetched into
+     * the local DB. Reduces end-to-end latency to NightScout when the pump refresh
+     * interval is long.
+     */
+    fun nightscoutSyncAfterFetch(): Boolean {
+        return prefs().getBoolean("nightscout-sync-after-fetch", false)
+    }
+
+    fun setNightscoutSyncAfterFetch(b: Boolean) {
+        prefs().edit().putBoolean("nightscout-sync-after-fetch", b).commit()
+    }
+
+    /**
      * User's preferred glucose unit (mg/dL or mmol/L)
      */
     fun glucoseUnit(): GlucoseUnit? {

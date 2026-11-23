@@ -36,12 +36,14 @@ import com.jwoglom.controlx2.pump.PumpHistoryLogSyncWorker
 import com.jwoglom.controlx2.pump.PumpSession
 import com.jwoglom.controlx2.shared.enums.GlucoseUnit
 import com.jwoglom.controlx2.shared.util.SendType
+import com.jwoglom.controlx2.sync.nightscout.NightscoutSyncConfig
 import com.jwoglom.controlx2.sync.nightscout.NightscoutSyncWorker
 import com.jwoglom.pumpx2.pump.messages.response.currentStatus.ControlIQInfoAbstractResponse
 import com.jwoglom.controlx2.sync.xdrip.XdripMessageDispatcher
 import com.jwoglom.controlx2.util.DataClientState
 import com.jwoglom.controlx2.util.HistoryLogFetcher
 import com.jwoglom.controlx2.util.HistoryLogSyncWorker
+import com.jwoglom.controlx2.util.HistoryLogSyncProgress
 import com.jwoglom.pumpx2.pump.TandemError
 import com.jwoglom.controlx2.shared.CommServiceCodes
 import com.jwoglom.controlx2.shared.InitiateConfirmedBolusSerializer
@@ -65,16 +67,16 @@ import com.jwoglom.pumpx2.pump.messages.models.KnownApiVersion
 import com.jwoglom.pumpx2.pump.messages.models.PairingCodeType
 import com.jwoglom.pumpx2.pump.messages.request.control.InitiateBolusRequest
 import com.jwoglom.pumpx2.pump.messages.request.currentStatus.ControlIQIOBRequest
-import com.jwoglom.pumpx2.pump.messages.request.currentStatus.HistoryLogStatusRequest
+
 import com.jwoglom.pumpx2.pump.messages.request.currentStatus.InsulinStatusRequest
 import com.jwoglom.pumpx2.pump.messages.response.currentStatus.ControlIQIOBResponse
 import com.jwoglom.pumpx2.pump.messages.response.currentStatus.CurrentBatteryAbstractResponse
 import com.jwoglom.pumpx2.pump.messages.response.currentStatus.InsulinStatusResponse
 import com.welie.blessed.BluetoothPeripheral
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CoroutineScope
 import timber.log.Timber
 import java.time.Instant
 
@@ -154,9 +156,13 @@ class CommService : Service(), CommServiceCallbacks {
     // Read fresh each cycle so a settings change takes effect on the next poll without a restart.
     private fun periodicUpdateIntervalMs(): Long =
         1000L * 60 * Prefs(applicationContext).pumpRefreshIntervalMinutes()
+    // Tracks when the last periodic sync actually ran, so the self-restart can
+    // align with the next expected sync instead of a fixed delay.
+    private var lastPeriodicUpdateTime = System.currentTimeMillis()
     private var periodicUpdateTask: Runnable = Runnable {}
     init {
         periodicUpdateTask = Runnable {
+            lastPeriodicUpdateTime = System.currentTimeMillis()
             pumpCommHandler?.postDelayed(periodicUpdateTask, periodicUpdateIntervalMs())
 
             fun apiVersion(): ApiVersion {
@@ -172,7 +178,7 @@ class CommService : Service(), CommServiceCallbacks {
                 CurrentBatteryRequestBuilder.create(apiVersion()),
                 ControlIQIOBRequest(),
                 InsulinStatusRequest(),
-                HistoryLogStatusRequest()
+
             )))
         }
     }
@@ -612,12 +618,25 @@ class CommService : Service(), CommServiceCallbacks {
                 } else {
                     dataStore.historyLogSyncProgress.value = progress
                 }
+            },
+            syncAfterFetchCallback = {
+                if (Prefs(applicationContext).nightscoutSyncAfterFetch()) {
+                    val prefs = applicationContext.getSharedPreferences("controlx2", Context.MODE_PRIVATE)
+                    val config = NightscoutSyncConfig.load(prefs)
+                    if (config.enabled && !NightscoutSyncWorker.getInstance(applicationContext, prefs, pumpSid).isRunning()) {
+                        Timber.i("sync after fetch: triggering Nightscout sync")
+                        NightscoutSyncWorker.getInstance(applicationContext, prefs, pumpSid).syncNow()
+                    }
+                }
             }
         )
     }
 
     override fun createHistoryLogSyncWorker(requestSync: () -> Unit): PumpHistoryLogSyncWorker {
-        return HistoryLogSyncWorker(requestSync = requestSync)
+        return HistoryLogSyncWorker(
+            intervalMinutes = Prefs(applicationContext).pumpRefreshIntervalMinutes(),
+            requestSync = requestSync
+        )
     }
 
     override fun markConnectionTime() {
@@ -924,17 +943,24 @@ class CommService : Service(), CommServiceCallbacks {
         } catch (_: Exception) {
             // ignore — a stale alarm is harmless
         }
-        val wakeAt = System.currentTimeMillis() + RESTART_DELAY_MS
+        // Align the restart with the next expected sync (last sync + interval) minus
+        // a connect grace, so the service is reconnected and ready when the next
+        // periodic sync fires.
+        val intervalMs = Prefs(this).pumpRefreshIntervalMinutes() * 60 * 1000L
+        val now = System.currentTimeMillis()
+        val nextExpectedSync = lastPeriodicUpdateTime + intervalMs
+        val wakeAt = nextExpectedSync - CONNECT_GRACE_MS
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, wakeAt, pending)
         } else {
             alarm.setExact(AlarmManager.RTC_WAKEUP, wakeAt, pending)
         }
-        Timber.i("Scheduled CommService self-restart in ${RESTART_DELAY_MS}ms")
+        Timber.i("Scheduled CommService self-restart in ${wakeAt - now}ms (aligned to next sync)")
     }
 
-    private val RESTART_DELAY_MS = 2000L
     private val RESTART_SERVICE_REQUEST_CODE = 0x5A11
+    // Grace period for BLE reconnection before the next sync fires.
+    private val CONNECT_GRACE_MS = 30_000L
 
     private fun createNotification(): Notification {
         val notificationChannelId = "ControlX2 Background Notification"

@@ -72,6 +72,12 @@ class NightscoutSyncWorker(
     }
 
     /**
+     * Whether the periodic sync worker is currently running. Used by sync-after-fetch to
+     * avoid triggering a concurrent syncAll while a periodic sync is in progress.
+     */
+    fun isRunning(): Boolean = isRunning
+
+    /**
      * Trigger an immediate sync (does not affect periodic schedule)
      */
     fun syncNow() {
