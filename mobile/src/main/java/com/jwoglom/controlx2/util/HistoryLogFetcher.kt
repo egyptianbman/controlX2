@@ -130,7 +130,7 @@ class HistoryLogFetcher(
         Timber.i("HistoryLogFetcher.triggerRange($startLog, $endLog)")
         val chunkSize = 32L
         var i = endLog
-        while (i >= startLog) {
+        outer@ while (i >= startLog) {
             if (!shouldContinue()) {
                 Timber.i("HistoryLogFetcher.triggerRange stopping early at $i")
                 return
@@ -164,7 +164,7 @@ class HistoryLogFetcher(
                     // window on the next status/backfill cycle re-finds it and re-fetches with no
                     // attempt cap. A `break` here used to abandon the chunk permanently.
                     i = startI - 1
-                    continue
+                    continue@outer
                 }
             }
             Timber.i("HistoryLogFetcher.triggerRangeDone $startI - $i: latest=$latestSeqId")
