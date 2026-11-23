@@ -14,6 +14,4 @@ interface PumpHistoryLogFetcher {
     fun cancel()
     /** Backfill tier: refill gaps below the contiguous cursor (10 min timer). */
     suspend fun runBackfill()
-    /** Historical backfill: refill from [fromSeqId] to the latest seqId (user-triggered download). */
-    suspend fun runBackfillToLatest(fromSeqId: Long)
 }

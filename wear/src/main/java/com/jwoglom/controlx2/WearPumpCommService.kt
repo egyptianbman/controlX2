@@ -114,6 +114,12 @@ class WearPumpCommService : Service(), CommServiceCallbacks {
 
     private val periodicUpdateIntervalMs: Long = 1000 * 60 * 5
     private var periodicUpdateTask: Runnable = Runnable {}
+
+    // Static 10-min completeness cadence for the backfill tier. Independent of the recent poll
+    // interval: keeps the DB contiguous up to its cursor regardless of how often new readings
+    // arrive. The handler no-ops if auto-fetch is disabled or the pump is down.
+    private val historyLogBackfillIntervalMs: Long = 10L * 60 * 1000
+    private var historyLogBackfillTask: Runnable = Runnable {}
     init {
         periodicUpdateTask = Runnable {
             pumpCommHandler?.postDelayed(periodicUpdateTask, periodicUpdateIntervalMs)
@@ -133,6 +139,15 @@ class WearPumpCommService : Service(), CommServiceCallbacks {
                 InsulinStatusRequest(),
                 HistoryLogStatusRequest()
             )))
+        }
+    }
+
+    init {
+        historyLogBackfillTask = Runnable {
+            pumpCommHandler?.runHistoryLogBackfill()
+            serviceLooper?.let { looper ->
+                Handler(looper).postDelayed(historyLogBackfillTask, historyLogBackfillIntervalMs)
+            }
         }
     }
 
@@ -187,6 +202,7 @@ class WearPumpCommService : Service(), CommServiceCallbacks {
         } else {
             pumpCommHandler = PumpCommHandler(serviceLooper!!, this)
             pumpCommHandler?.postDelayed(periodicUpdateTask, periodicUpdateIntervalMs)
+            pumpCommHandler?.postDelayed(historyLogBackfillTask, historyLogBackfillIntervalMs)
         }
 
         serviceLooper?.let { looper ->
@@ -327,6 +343,7 @@ class WearPumpCommService : Service(), CommServiceCallbacks {
 
     // --- Preference accessors ---
     override fun prefAutoFetchHistoryLogs() = WearPrefs(applicationContext).autoFetchHistoryLogs()
+    override fun prefServiceEnabled() = WearPrefs(applicationContext).serviceEnabled()
     override fun prefConnectionSharingEnabled() = WearPrefs(applicationContext).connectionSharingEnabled()
     override fun prefOnlySnoopBluetoothEnabled() = WearPrefs(applicationContext).onlySnoopBluetoothEnabled()
     override fun prefInsulinDeliveryActions() = WearPrefs(applicationContext).insulinDeliveryActions()

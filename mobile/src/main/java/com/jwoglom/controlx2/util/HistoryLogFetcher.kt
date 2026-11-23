@@ -294,7 +294,7 @@ class HistoryLogFetcher(
             val gaps = getMissingIds(
                 historyLogRepo.getAllIds(pumpSid, windowStart, latest), windowStart, latest
             )
-            val fillable = clampGapsToFloor(gaps)
+            val fillable = clampGapsToFloor(gaps, firstSequenceNum)
             if (fillable.isNotEmpty()) {
                 Timber.i("HistoryLogFetcher.runBackfill: floor-fill window=$windowStart-$latest gaps=$fillable")
                 for (range in fillable.reversed()) triggerRange(range.first, range.last)
@@ -303,7 +303,7 @@ class HistoryLogFetcher(
         }
 
         val gaps = historyLogRepo.missingRanges(pumpSid, cursor).map { it.first..it.second }
-        val fillable = clampGapsToFloor(gaps)
+        val fillable = clampGapsToFloor(gaps, firstSequenceNum)
         if (fillable.isEmpty()) {
             Timber.v("HistoryLogFetcher.runBackfill: contiguous, cursor=$cursor")
             return
@@ -312,44 +312,6 @@ class HistoryLogFetcher(
         for (range in fillable.reversed()) triggerRange(range.first, range.last)
     }
 
-    /**
-     * Historical backfill triggered by an explicit user download. Refills everything from
-     * [fromSeqId] up to the latest seqId — a full sweep the periodic backfill never does on its
-     * own. Clamped to the retention floor; gaps below it are terminal and skipped.
-     */
-    override suspend fun runBackfillToLatest(fromSeqId: Long) {
-        if (!shouldContinue()) return
-        val latest = historyLogRepo.getLatest(pumpSid).firstOrNull()?.seqId ?: return
-        val windowStart = max(fromSeqId, firstSequenceNum)
-        if (windowStart > latest) {
-            Timber.i("HistoryLogFetcher.runBackfillToLatest: window empty ($windowStart>$latest)")
-            return
-        }
-        val gaps = getMissingIds(
-            historyLogRepo.getAllIds(pumpSid, windowStart, latest), windowStart, latest
-        )
-        if (gaps.isEmpty()) {
-            Timber.i("HistoryLogFetcher.runBackfillToLatest: already contiguous $windowStart-$latest")
-            return
-        }
-        Timber.i("HistoryLogFetcher.runBackfillToLatest: window=$windowStart-$latest gaps=$gaps")
-        for (range in gaps.reversed()) triggerRange(range.first, range.last)
-    }
-
-    /**
-     * Drop gaps that sit entirely at/below the retention floor (terminal — the pump deleted them)
-     * and clamp the rest to the floor. An empty/unknown floor (firstSequenceNum == 0) leaves gaps
-     * untouched; retention moves the floor forward over time, so they are re-evaluated next cycle.
-     */
-    private fun clampGapsToFloor(gaps: List<LongRange>): List<LongRange> {
-        if (firstSequenceNum <= 0) return gaps
-        val clamped = ArrayList<LongRange>()
-        for (range in gaps) {
-            val start = max(range.first, firstSequenceNum)
-            if (start <= range.last) clamped.add(start..range.last)
-        }
-        return clamped
-    }
 }
 
 fun getMissingIds(present: List<Long>, min: Long, max: Long): List<LongRange> {
@@ -372,4 +334,19 @@ fun getMissingIds(present: List<Long>, min: Long, max: Long): List<LongRange> {
         missing.add(prev+1..max)
     }
     return missing
+}
+
+/**
+ * Drop gaps that sit entirely at/below the retention floor (terminal — the pump deleted them)
+ * and clamp the rest to the floor. An empty/unknown floor (firstSequenceNum <= 0) leaves gaps
+ * untouched; retention moves the floor forward over time, so they are re-evaluated next cycle.
+ */
+fun clampGapsToFloor(gaps: List<LongRange>, firstSequenceNum: Long): List<LongRange> {
+    if (firstSequenceNum <= 0) return gaps
+    val clamped = ArrayList<LongRange>()
+    for (range in gaps) {
+        val start = max(range.first, firstSequenceNum)
+        if (start <= range.last) clamped.add(start..range.last)
+    }
+    return clamped
 }

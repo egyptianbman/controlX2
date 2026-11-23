@@ -209,22 +209,6 @@ class PumpCommHandler(
         }
     }
 
-    /** Historical backfill entry point, driven by the user's download action. */
-    fun runHistoryLogBackfillToLatest(fromSeqId: Long) {
-        val fetcher = historyLogFetcher
-        if (fetcher == null) {
-            Timber.i("runHistoryLogBackfillToLatest skipped: fetcher not initialized")
-            return
-        }
-        historyLogBackfillScope.launch {
-            try {
-                fetcher.runBackfillToLatest(fromSeqId)
-            } catch (t: Throwable) {
-                Timber.w(t, "runHistoryLogBackfillToLatest failed")
-            }
-        }
-    }
-
     private fun ensurePumpUnbondedForFreshInit(filterToBluetoothMac: String?): Boolean {
         val ctx = callbacks.getApplicationContext()
         val targetMac = (filterToBluetoothMac ?: callbacks.prefPumpFinderPumpMac().orEmpty())

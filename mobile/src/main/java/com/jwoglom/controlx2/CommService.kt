@@ -160,6 +160,20 @@ class CommService : Service(), CommServiceCallbacks {
     // align with the next expected sync instead of a fixed delay.
     private var lastPeriodicUpdateTime = System.currentTimeMillis()
     private var periodicUpdateTask: Runnable = Runnable {}
+
+    // Static 10-min completeness cadence for the backfill tier. Independent of the recent poll
+    // interval: keeps the DB contiguous up to its cursor regardless of how often new readings
+    // arrive. The handler no-ops if auto-fetch is disabled or the pump is down.
+    private val historyLogBackfillIntervalMs: Long = 10L * 60 * 1000
+    private var historyLogBackfillTask: Runnable = Runnable {}
+    init {
+        historyLogBackfillTask = Runnable {
+            pumpCommHandler?.runHistoryLogBackfill()
+            serviceLooper?.let { looper ->
+                Handler(looper).postDelayed(historyLogBackfillTask, historyLogBackfillIntervalMs)
+            }
+        }
+    }
     init {
         periodicUpdateTask = Runnable {
             lastPeriodicUpdateTime = System.currentTimeMillis()
@@ -238,6 +252,7 @@ class CommService : Service(), CommServiceCallbacks {
         serviceLooper?.let { looper ->
             Handler(looper).postDelayed(periodicUpdateTask, periodicUpdateIntervalMs())
             Handler(looper).postDelayed(reconnectRestartTask, 30_000)
+            Handler(looper).postDelayed(historyLogBackfillTask, historyLogBackfillIntervalMs)
         }
     }
 

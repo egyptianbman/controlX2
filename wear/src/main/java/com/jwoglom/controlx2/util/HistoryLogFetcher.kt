@@ -24,6 +24,8 @@ import java.time.ZoneId
 
 const val InitialHistoryLogCount = 5000
 const val FetchGroupTimeoutMs = 4000
+// Recent tier window size: records pulled every status-response cycle. Same value as the mobile HistoryLogFetcher.
+const val RECENT_WINDOW_LOGS = 100L
 
 class HistoryLogFetcher(
     private val historyLogRepo: HistoryLogRepo,
@@ -38,6 +40,10 @@ class HistoryLogFetcher(
 ) : PumpHistoryLogFetcher {
     private var recentSeqIds = LruCache<Long, Long>(256)
     private var latestSeqId: Long = 0
+    // Retention floor from the latest HistoryLogStatusResponse. Both tiers clamp fetch windows to
+    // it: records at/below it were retention-deleted by the pump and are terminal. 0 = unknown yet.
+    @Volatile
+    private var firstSequenceNum: Long = 0
 
     private val triggerRangeMutex = Mutex()
     private val statusResponseLock = Mutex()
@@ -101,7 +107,7 @@ class HistoryLogFetcher(
         }
 
         var i = endLog
-        while (i >= startLog) {
+        outer@ while (i >= startLog) {
             if (!shouldContinue()) {
                 Timber.i("HistoryLogFetcher.triggerRange stopping early at $i")
                 return
@@ -129,7 +135,8 @@ class HistoryLogFetcher(
                 }
                 if (waitTimeMs >= fetchGroupTimeoutMs) {
                     Timber.i("HistoryLogFetcher subset $startI - $i timed out: latest=$latestSeqId waitTime=$waitTimeMs")
-                    break
+                    i = startI - 1
+                    continue@outer
                 }
             }
             Timber.i("HistoryLogFetcher.triggerRangeDone $startI - $i: latest=$latestSeqId")
@@ -148,60 +155,35 @@ class HistoryLogFetcher(
 
     private suspend fun onStatusResponseInternal(message: HistoryLogStatusResponse, scope: CoroutineScope) {
         Timber.i("HistoryLogFetcher.onStatusResponse")
+        // Refresh the retention floor; both tiers clamp to it.
+        firstSequenceNum = message.firstSequenceNum
+        val last = message.lastSequenceNum
+
+        // Recent tier: pull the most recent RECENT_WINDOW_LOGS records every cycle. This is the
+        // latency path on the watch. The window is wide enough that a timed-out chunk stays in
+        // scope for cross-cycle retry before the window slides past it.
+        val recentStart = max(last - RECENT_WINDOW_LOGS + 1, firstSequenceNum)
+        val recentEnd = last
+
         val dbLatest = historyLogRepo.getLatest(pumpSid).firstOrNull()
-        val dbLatestId = dbLatest?.seqId
-        val dbCount = historyLogRepo.getCount(pumpSid).firstOrNull() ?: 0
-
-        val catchupThreshold = message.lastSequenceNum - InitialHistoryLogCount
-        var startId = when {
-            dbLatestId != null && dbLatestId >= catchupThreshold && dbLatestId <= message.lastSequenceNum -> {
-                val expectedCount = dbLatestId - catchupThreshold
-                if (expectedCount > 0 && dbCount < expectedCount / 2) {
-                    catchupThreshold
-                } else {
-                    dbLatestId
-                }
-            }
-            else -> catchupThreshold
-        }
-
-        startId = max(startId, message.firstSequenceNum)
-        startId = min(startId, message.lastSequenceNum)
-
-        if (startId < 0) {
-            startId = 0
-        }
-
-        val diffCount = message.lastSequenceNum - startId
-
-        Timber.i("HistoryLogFetcher.onStatusResponse: db: $dbLatestId pump: ${message.lastSequenceNum} (diff: $diffCount)")
-
-        val allIds = historyLogRepo.getAllIds(pumpSid, startId, message.lastSequenceNum)
-        val missingIds = getMissingIds(allIds, startId, message.lastSequenceNum)
-        var missingIdsTotal: Long = 0
-        missingIds.forEach {
-            missingIdsTotal += (it.last - it.first + 1)
-        }
-
-
-        Timber.i("HistoryLogFetcher.onStatusResponse: missingIds=${missingIdsTotal} $missingIds")
+        Timber.i("HistoryLogFetcher.onStatusResponse: db latest=${dbLatest?.seqId} pump last=$last first=${message.firstSequenceNum} (recent window $recentStart-$recentEnd)")
 
         scope.launch {
             if (!shouldContinue()) {
-                Timber.i("HistoryLogFetcher.onStatusResponse: cancelled before launch")
+                Timber.i("HistoryLogFetcher.onStatusResponse: cancelled before recent tier")
                 return@launch
             }
-            Timber.i("HistoryLogFetcher.onStatusResponse: launching ranges: $missingIds (dbCount=$dbCount)")
-            missingIds.reversed().forEach {
+            val present = historyLogRepo.getAllIds(pumpSid, recentStart, recentEnd)
+            val missing = getMissingIds(present, recentStart, recentEnd)
+            Timber.i("HistoryLogFetcher.onStatusResponse: recent window missing=$missing")
+            for (range in missing.reversed()) {
                 if (!shouldContinue()) {
-                    Timber.i("HistoryLogFetcher.onStatusResponse: cancelled during launch")
+                    Timber.i("HistoryLogFetcher.onStatusResponse: cancelled during recent tier")
                     return@launch
                 }
-                triggerRange(it.first, it.last)
+                triggerRange(range.first, range.last)
             }
-            Timber.i("HistoryLogFetcher.onStatusResponse: completed, fetched $missingIdsTotal")
-            val finalDbCount = historyLogRepo.getCount(pumpSid).firstOrNull() ?: 0
-            Timber.i("HistoryLogFetcher.onStatusResponse: completed, ${finalDbCount - dbCount} actual: $dbCount -> $finalDbCount")
+            Timber.i("HistoryLogFetcher.onStatusResponse: recent tier done")
         }
     }
 
@@ -227,6 +209,44 @@ class HistoryLogFetcher(
             broadcastCallback?.invoke(item)
         }
     }
+    /**
+     * Backfill tier: keep the DB contiguous up to its latest seqId. Runs on a slow (10 min) timer
+     * (see WearPumpCommService). Computes the cursor (lowest contiguous seqId from the top) and
+     * refills any gaps below it, advancing the cursor. Does nothing when already contiguous.
+     *
+     * On a fresh/small DB this establishes the floor by fetching ~5k records; subsequent cycles
+     * are incremental. Gaps are retried every cycle with no attempt cap; only records the pump
+     * retention-deleted (below firstSequenceNum) are terminal and skipped. No progress bar on the
+     * watch — the periodic sync worker handles nocturne uploads on its own cadence.
+     */
+    override suspend fun runBackfill() {
+        if (!shouldContinue()) return
+        val latest = historyLogRepo.getLatest(pumpSid).firstOrNull()?.seqId ?: return
+        val cursor = historyLogRepo.contiguousFromTop(pumpSid)
+        val span = cursor?.let { latest - it + 1 } ?: 0L
+
+        if (cursor == null || span < InitialHistoryLogCount) {
+            val windowStart = max(latest - InitialHistoryLogCount + 1, firstSequenceNum)
+            val gaps = getMissingIds(
+                historyLogRepo.getAllIds(pumpSid, windowStart, latest), windowStart, latest
+            )
+            val fillable = clampGapsToFloor(gaps, firstSequenceNum)
+            if (fillable.isNotEmpty()) {
+                Timber.i("HistoryLogFetcher.runBackfill: floor-fill window=$windowStart-$latest gaps=$fillable")
+                for (range in fillable.reversed()) triggerRange(range.first, range.last)
+            }
+            return
+        }
+
+        val gaps = historyLogRepo.missingRanges(pumpSid, cursor).map { it.first..it.second }
+        val fillable = clampGapsToFloor(gaps, firstSequenceNum)
+        if (fillable.isEmpty()) {
+            Timber.v("HistoryLogFetcher.runBackfill: contiguous, cursor=$cursor")
+            return
+        }
+        Timber.i("HistoryLogFetcher.runBackfill: cursor=$cursor gaps=$fillable")
+        for (range in fillable.reversed()) triggerRange(range.first, range.last)
+    }
 }
 
 fun getMissingIds(present: List<Long>, min: Long, max: Long): List<LongRange> {
@@ -249,4 +269,18 @@ fun getMissingIds(present: List<Long>, min: Long, max: Long): List<LongRange> {
         missing.add(prev+1..max)
     }
     return missing
+}
+/**
+ * Drop gaps that sit entirely at/below the retention floor (terminal — the pump deleted them)
+ * and clamp the rest to the floor. An empty/unknown floor (firstSequenceNum <= 0) leaves gaps
+ * untouched; retention moves the floor forward over time, so they are re-evaluated next cycle.
+ */
+fun clampGapsToFloor(gaps: List<LongRange>, firstSequenceNum: Long): List<LongRange> {
+    if (firstSequenceNum <= 0) return gaps
+    val clamped = mutableListOf<LongRange>()
+    for (range in gaps) {
+        val start = max(range.first, firstSequenceNum)
+        if (start <= range.last) clamped.add(start..range.last)
+    }
+    return clamped
 }
