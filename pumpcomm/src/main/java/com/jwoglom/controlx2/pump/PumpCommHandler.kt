@@ -85,6 +85,7 @@ class PumpCommHandler(
 
     private var historyLogFetcher: PumpHistoryLogFetcher? = null
     private var historyLogSyncWorker: PumpHistoryLogSyncWorker? = null
+    private val historyLogBackfillScope = CoroutineScope(SupervisorJob(parent = callbacks.supervisorJob) + Dispatchers.IO)
 
     fun getPumpSid(): Int? {
         return if (this::pump.isInitialized) pump.pumpSid else null
@@ -186,6 +187,42 @@ class PumpCommHandler(
                 listOf(com.jwoglom.pumpx2.pump.messages.request.currentStatus.HistoryLogStatusRequest())
             )
         )
+    }
+
+    /** Backfill tier entry point, driven by the 10-min timer in CommService. */
+    fun runHistoryLogBackfill() {
+        val fetcher = historyLogFetcher
+        if (fetcher == null) {
+            Timber.i("runHistoryLogBackfill skipped: fetcher not initialized")
+            return
+        }
+        if (!callbacks.prefAutoFetchHistoryLogs()) {
+            Timber.i("runHistoryLogBackfill skipped: auto-fetch disabled")
+            return
+        }
+        historyLogBackfillScope.launch {
+            try {
+                fetcher.runBackfill()
+            } catch (t: Throwable) {
+                Timber.w(t, "runHistoryLogBackfill failed")
+            }
+        }
+    }
+
+    /** Historical backfill entry point, driven by the user's download action. */
+    fun runHistoryLogBackfillToLatest(fromSeqId: Long) {
+        val fetcher = historyLogFetcher
+        if (fetcher == null) {
+            Timber.i("runHistoryLogBackfillToLatest skipped: fetcher not initialized")
+            return
+        }
+        historyLogBackfillScope.launch {
+            try {
+                fetcher.runBackfillToLatest(fromSeqId)
+            } catch (t: Throwable) {
+                Timber.w(t, "runHistoryLogBackfillToLatest failed")
+            }
+        }
     }
 
     private fun ensurePumpUnbondedForFreshInit(filterToBluetoothMac: String?): Boolean {
