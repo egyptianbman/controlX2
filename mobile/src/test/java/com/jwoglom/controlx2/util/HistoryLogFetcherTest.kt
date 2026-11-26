@@ -3,6 +3,9 @@ package com.jwoglom.controlx2.util
 import com.google.common.primitives.UnsignedInts.toLong
 import org.junit.Assert
 import org.junit.Test
+import com.jwoglom.controlx2.shared.util.clampGapsToFloor
+import com.jwoglom.controlx2.shared.util.getMissingIds
+import com.jwoglom.controlx2.shared.util.guaranteedFillWindowStart
 
 class HistoryLogFetcherTest {
     fun rng(x: IntRange): LongRange {

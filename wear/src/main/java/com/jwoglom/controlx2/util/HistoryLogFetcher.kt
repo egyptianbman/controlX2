@@ -21,6 +21,9 @@ import java.lang.Long.max
 import java.lang.Long.min
 import java.time.LocalDateTime
 import java.time.ZoneId
+import com.jwoglom.controlx2.shared.util.clampGapsToFloor
+import com.jwoglom.controlx2.shared.util.getMissingIds
+import com.jwoglom.controlx2.shared.util.guaranteedFillWindowStart
 
 const val InitialHistoryLogCount = 5000
 const val FetchGroupTimeoutMs = 4000
@@ -44,6 +47,10 @@ class HistoryLogFetcher(
     // it: records at/below it were retention-deleted by the pump and are terminal. 0 = unknown yet.
     @Volatile
     private var firstSequenceNum: Long = 0
+    // True once we have seen a status response, so the backfill window can refetch the full
+    // [firstSequenceNum, latest] band instead of only the recent window. Mirrors mobile.
+    @Volatile
+    private var floorKnown: Boolean = false
 
     private val triggerRangeMutex = Mutex()
     private val statusResponseLock = Mutex()
@@ -157,6 +164,7 @@ class HistoryLogFetcher(
         Timber.i("HistoryLogFetcher.onStatusResponse")
         // Refresh the retention floor; both tiers clamp to it.
         firstSequenceNum = message.firstSequenceNum
+        floorKnown = true
         val last = message.lastSequenceNum
 
         // Recent tier: pull the most recent RECENT_WINDOW_LOGS records every cycle. This is the
@@ -226,7 +234,7 @@ class HistoryLogFetcher(
         val span = cursor?.let { latest - it + 1 } ?: 0L
 
         if (cursor == null || span < InitialHistoryLogCount) {
-            val windowStart = max(latest - InitialHistoryLogCount + 1, firstSequenceNum)
+            val windowStart = guaranteedFillWindowStart(latest, firstSequenceNum, floorKnown, InitialHistoryLogCount.toLong())
             val gaps = getMissingIds(
                 historyLogRepo.getAllIds(pumpSid, windowStart, latest), windowStart, latest
             )
@@ -247,40 +255,4 @@ class HistoryLogFetcher(
         Timber.i("HistoryLogFetcher.runBackfill: cursor=$cursor gaps=$fillable")
         for (range in fillable.reversed()) triggerRange(range.first, range.last)
     }
-}
-
-fun getMissingIds(present: List<Long>, min: Long, max: Long): List<LongRange> {
-    if (present.isEmpty()) {
-        return listOf(min..max)
-    }
-    val missing = mutableListOf<LongRange>()
-    if (present[0] > min) {
-        missing.add(min until present[0])
-    }
-    var prev: Long = present[0]
-    for ((k, i) in present.withIndex()) {
-        if (k == 0) continue
-        if (i > prev + 1) {
-            missing.add(prev+1..i-1)
-        }
-        prev = i
-    }
-    if (prev < max) {
-        missing.add(prev+1..max)
-    }
-    return missing
-}
-/**
- * Drop gaps that sit entirely at/below the retention floor (terminal — the pump deleted them)
- * and clamp the rest to the floor. An empty/unknown floor (firstSequenceNum <= 0) leaves gaps
- * untouched; retention moves the floor forward over time, so they are re-evaluated next cycle.
- */
-fun clampGapsToFloor(gaps: List<LongRange>, firstSequenceNum: Long): List<LongRange> {
-    if (firstSequenceNum <= 0) return gaps
-    val clamped = mutableListOf<LongRange>()
-    for (range in gaps) {
-        val start = max(range.first, firstSequenceNum)
-        if (start <= range.last) clamped.add(start..range.last)
-    }
-    return clamped
 }

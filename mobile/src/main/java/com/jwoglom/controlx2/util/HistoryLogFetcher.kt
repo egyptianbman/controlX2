@@ -21,6 +21,9 @@ import java.lang.Long.max
 import java.lang.Long.min
 import java.time.LocalDateTime
 import java.time.ZoneId
+import com.jwoglom.controlx2.shared.util.clampGapsToFloor
+import com.jwoglom.controlx2.shared.util.getMissingIds
+import com.jwoglom.controlx2.shared.util.guaranteedFillWindowStart
 /**
  * Progress of the current history-log sync scope. [target] is the number of records the
  * active fetch is trying to bring into the DB (the records still missing when the scope
@@ -328,53 +331,3 @@ class HistoryLogFetcher(
     }
 
 }
-
-fun getMissingIds(present: List<Long>, min: Long, max: Long): List<LongRange> {
-    if (present.isEmpty()) {
-        return listOf(min..max)
-    }
-    val missing = mutableListOf<LongRange>()
-    if (present[0] > min) {
-        missing.add(min until present[0])
-    }
-    var prev: Long = present[0]
-    for ((k, i) in present.withIndex()) {
-        if (k == 0) continue
-        if (i > prev + 1) {
-            missing.add(prev+1..i-1)
-        }
-        prev = i
-    }
-    if (prev < max) {
-        missing.add(prev+1..max)
-    }
-    return missing
-}
-
-/**
- * Drop gaps that sit entirely at/below the retention floor (terminal — the pump deleted them)
- * and clamp the rest to the floor. An empty/unknown floor (firstSequenceNum <= 0) leaves gaps
- * untouched; retention moves the floor forward over time, so they are re-evaluated next cycle.
- */
-fun clampGapsToFloor(gaps: List<LongRange>, firstSequenceNum: Long): List<LongRange> {
-    if (firstSequenceNum <= 0) return gaps
-    val clamped = ArrayList<LongRange>()
-    for (range in gaps) {
-        val start = max(range.first, firstSequenceNum)
-        if (start <= range.last) clamped.add(start..range.last)
-    }
-    return clamped
-}
-/**
- * Window start for the backfill's guaranteed-fill pass. Once the retention floor is known, fill
- * from it so every recoverable record in [floor, latest] is refetched and no band below
- * latest-historyCount+1 is silently dropped on reconnect. Before the first status response the
- * floor is unknown (firstSequenceNum==0 is ambiguous with a real floor of 0), so bound to the
- * recent [historyCount] records until then. Pure/testable mirror of the runBackfill window.
- */
-fun guaranteedFillWindowStart(
-    latest: Long,
-    firstSequenceNum: Long,
-    floorKnown: Boolean,
-    historyCount: Long,
-): Long = if (floorKnown) firstSequenceNum else max(latest - historyCount + 1, firstSequenceNum)
