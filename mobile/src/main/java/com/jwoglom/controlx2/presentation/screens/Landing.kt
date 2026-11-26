@@ -491,8 +491,8 @@ fun Landing(
             }
         },
         floatingActionButton = {
-            when (selectedItem) {
-                LandingSection.DASHBOARD ->
+            when {
+                selectedItem == LandingSection.DASHBOARD && Prefs(context).insulinDeliveryActions() ->
                         ExtendedFloatingActionButton(
                             onClick = {
                                 coroutineScope.launch {
