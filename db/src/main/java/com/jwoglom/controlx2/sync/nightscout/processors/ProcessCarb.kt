@@ -5,16 +5,19 @@ import com.jwoglom.controlx2.db.historylog.HistoryLogRepo
 import com.jwoglom.controlx2.sync.nightscout.NightscoutSyncConfig
 import com.jwoglom.controlx2.sync.nightscout.ProcessorType
 import com.jwoglom.controlx2.sync.nightscout.api.NightscoutApi
-import com.jwoglom.controlx2.sync.nightscout.models.NightscoutTreatment
 import com.jwoglom.pumpx2.pump.messages.response.historyLog.CarbEnteredHistoryLog
 import com.jwoglom.pumpx2.pump.messages.response.historyLog.HistoryLogParser
-import timber.log.Timber
 
 /**
- * Process carb entries for Nightscout upload
+ * Process carb entries for Nightscout upload.
  *
- * Converts CarbEnteredHistoryLog records to Nightscout "Carb Correction" treatments.
- * Per Nightscout spec, "Carb Correction" is the standard eventType for carb-only entries.
+ * This processor uploads nothing on its own. A carb intake is only real once a bolus follows it, so
+ * carbs are correlated with their funding bolus and uploaded as "Carb Correction" treatments inside
+ * [ProcessBolus] at the moment that bolus begins delivery. Keeping carb publication tied to a
+ * following bolus is what prevents publishing carbs the user entered but never funded.
+ *
+ * Its cursor still advances each sync (see [process]), so the coordinator's range keeps moving and
+ * the carb logs remain in the repo for [ProcessBolus] to scan back through.
  */
 class ProcessCarb(
     nightscoutApi: NightscoutApi,
@@ -29,95 +32,12 @@ class ProcessCarb(
         )
     }
 
-    /**
-     * Keep only the last carb entry before each bolus boundary.
-     *
-     * The Tandem pump logs a fresh CarbEnteredHistoryLog every time the carbs field is confirmed,
-     * so editing the carbs before approving a bolus produces a tight cluster of entries (one per
-     * edit). Only the final value is real; the earlier ones are intermediate edits that were never
-     * delivered. [bolusBoundarySeqIds] is the set of seqIds marking a bolus boundary (a
-     * BolusRequested, typeId 64); we keep the last carb entry before each boundary. Carbs with no
-     * following boundary (a carb-only entry) are kept unchanged so they are never dropped.
-     */
-    override fun dedupeComboBolus(
-        logs: List<HistoryLogItem>,
-        maxProcessedBolusId: Int,
-        bolusBoundarySeqIds: Set<Long>
-    ): Pair<List<HistoryLogItem>, Int> {
-        if (bolusBoundarySeqIds.isEmpty()) {
-            return logs to maxProcessedBolusId
-        }
-        val boundaries = bolusBoundarySeqIds.sorted()
-        val kept = mutableListOf<HistoryLogItem>()
-        var carbIndex = 0
-        for (boundary in boundaries) {
-            // Advance to the last carb entry strictly before this boundary.
-            var lastBefore = -1
-            while (carbIndex < logs.size && logs[carbIndex].seqId < boundary) {
-                lastBefore = carbIndex
-                carbIndex++
-            }
-            if (lastBefore >= 0) {
-                kept.add(logs[lastBefore])
-            }
-        }
-        // Trailing carbs after the last boundary: keep unchanged (no following bolus to approve).
-        while (carbIndex < logs.size) {
-            kept.add(logs[carbIndex])
-            carbIndex++
-        }
-        return kept to maxProcessedBolusId
-    }
-
     override suspend fun process(
         logs: List<HistoryLogItem>,
         config: NightscoutSyncConfig
     ): Int {
-        if (logs.isEmpty()) {
-            return 0
-        }
-
-        val treatments = logs.mapNotNull { item ->
-            try {
-                carbToNightscoutTreatment(item, config)
-            } catch (e: Exception) {
-                Timber.e(e, "Failed to convert carb entry seqId=${item.seqId}")
-                null
-            }
-        }
-
-        if (treatments.isEmpty()) {
-            Timber.d("${processorName()}: No treatments to upload")
-            return 0
-        }
-
-        val result = nightscoutApi.uploadTreatments(treatments)
-        return result.getOrElse {
-            Timber.e(it, "${processorName()}: Upload failed")
-            throw it
-        }
-    }
-
-    private fun carbToNightscoutTreatment(item: HistoryLogItem, config: NightscoutSyncConfig): NightscoutTreatment? {
-        val parsed = item.parse()
-
-        if (parsed !is CarbEnteredHistoryLog) {
-            Timber.w("Unexpected carb type: ${parsed.javaClass.simpleName}")
-            return null
-        }
-
-        val carbs = parsed.carbs.toInt()
-        if (carbs <= 0) {
-            Timber.d("Skipping zero/negative carb entry: $carbs")
-            return null
-        }
-
-        return NightscoutTreatment.fromTimestamp(
-            eventType = "Carb Correction",
-            timestamp = item.pumpTimeLocal(),
-            seqId = item.seqId,
-            carbs = carbs.toDouble(),
-            notes = config.buildNotes { append("Carb entry: ${carbs}g") }
-        )
+        // Publishes nothing: every carb is correlated and uploaded by ProcessBolus. The cursor
+        // still advances via the coordinator so the range keeps moving.
+        return 0
     }
 }

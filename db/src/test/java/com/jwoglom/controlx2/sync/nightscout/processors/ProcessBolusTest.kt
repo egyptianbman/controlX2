@@ -14,6 +14,10 @@ import com.jwoglom.controlx2.sync.nightscout.models.NightscoutProfile
 import com.jwoglom.controlx2.sync.nightscout.models.NightscoutStateSpan
 import com.jwoglom.controlx2.sync.nightscout.models.NightscoutTreatment
 import com.jwoglom.pumpx2.pump.messages.response.historyLog.BolusDeliveryHistoryLog
+import com.jwoglom.pumpx2.pump.messages.response.historyLog.CarbEnteredHistoryLog
+import io.mockk.every
+import io.mockk.slot
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Before
@@ -165,5 +169,111 @@ class ProcessBolusTest {
         assertEquals(100, t.splitExt)
         assertEquals(3.0, t.relative!!, 0.001) // 6U / 120min * 60
         assertEquals("1", t.syncIdentifier)
+    }
+
+    /** Build a carb HistoryLogItem with a controlled pump clock [pumpTimeSec]. */
+    private fun carbItem(seqNum: Long, pumpTimeSec: Long, carbs: Float): HistoryLogItem =
+        HistoryLogItem(CarbEnteredHistoryLog(pumpTimeSec, seqNum, carbs))
+
+    /** Build a BolusDeliveryHistoryLog item with a controlled pump clock [pumpTimeSec]. */
+    private fun delivery(
+        seqNum: Long,
+        pumpTimeSec: Long,
+        bolusID: Int,
+        deliveredTotal: Int
+    ): HistoryLogItem = HistoryLogItem(
+        BolusDeliveryHistoryLog(
+            pumpTimeSec,
+            seqNum,
+            bolusID,
+            2,
+            setOf(BolusDeliveryHistoryLog.BolusType.NOW),
+            BolusDeliveryHistoryLog.BolusSource.QUICK_BOLUS,
+            0,
+            0,
+            0,
+            0,
+            0,
+            deliveredTotal
+        )
+    )
+
+    /**
+     * Run ProcessBolus over [boluses] with [repoLogs] available to the scan-back repo query. The
+     * repo simulates the pump-time window: it returns only logs at or after the queried
+     * minPumpTimeSec, exactly as the Room query does.
+     */
+    private fun processWithRepo(boluses: List<HistoryLogItem>, repoLogs: List<HistoryLogItem>): List<NightscoutTreatment> {
+        val api = CapturingApi()
+        val repo = mockk<HistoryLogRepo>(relaxed = true)
+        val minPumpTimeSec = slot<Long>()
+        every { repo.getItemsForTypesSince(any(), any(), capture(minPumpTimeSec)) } answers {
+            flowOf(repoLogs.filter { it.pumpTimeSec >= minPumpTimeSec.captured }.sortedBy { it.seqId })
+        }
+        val processor = ProcessBolus(api, repo, mockk<NightscoutProcessorStateDao>(relaxed = true))
+        runBlocking { processor.process(boluses, NightscoutSyncConfig()) }
+        return api.treatments
+    }
+
+    /** A carb inside the window before a bolus is uploaded as a "Carb Correction" alongside the bolus. */
+    @Test
+    fun carbWithinWindow_correlatesWithBolus() {
+        val repo = listOf(
+            carbItem(seqNum = 2990, pumpTimeSec = 4995, carbs = 30f),
+            delivery(seqNum = 3000, pumpTimeSec = 5000, bolusID = 1, deliveredTotal = 3000)
+        )
+        val treatments = processWithRepo(
+            boluses = listOf(delivery(seqNum = 3000, pumpTimeSec = 5000, bolusID = 1, deliveredTotal = 3000)),
+            repoLogs = repo
+        )
+
+        assertEquals(2, treatments.size)
+        assertEquals("Carb Correction", treatments[0].eventType)
+        assertEquals(30.0, treatments[0].carbs!!, 0.001)
+        assertEquals("2990", treatments[0].syncIdentifier)
+        assertEquals("Bolus", treatments[1].eventType)
+        assertEquals(3.0, treatments[1].insulin!!, 0.001)
+    }
+
+    /** A carb older than the window is not correlated; only the bolus uploads. */
+    @Test
+    fun carbOutsideWindow_notCorrelated() {
+        val repo = listOf(
+            carbItem(seqNum = 2990, pumpTimeSec = 4000, carbs = 30f), // ~16 min before the bolus
+            delivery(seqNum = 3000, pumpTimeSec = 5000, bolusID = 1, deliveredTotal = 3000)
+        )
+        val treatments = processWithRepo(
+            boluses = listOf(delivery(seqNum = 3000, pumpTimeSec = 5000, bolusID = 1, deliveredTotal = 3000)),
+            repoLogs = repo
+        )
+
+        assertEquals(1, treatments.size)
+        assertEquals("Bolus", treatments[0].eventType)
+        assertEquals(3.0, treatments[0].insulin!!, 0.001)
+    }
+
+    /** Each carb attaches to exactly one bolus (the first that begins after it): never twice. */
+    @Test
+    fun eachCarbAttachesToExactlyOneBolus() {
+        val repo = listOf(
+            carbItem(seqNum = 100, pumpTimeSec = 1100, carbs = 20f), // before bolus 1
+            delivery(seqNum = 200, pumpTimeSec = 1200, bolusID = 1, deliveredTotal = 2000),
+            carbItem(seqNum = 300, pumpTimeSec = 1300, carbs = 25f), // between bolus 1 and 2
+            delivery(seqNum = 400, pumpTimeSec = 1400, bolusID = 2, deliveredTotal = 4000)
+        )
+        val treatments = processWithRepo(
+            boluses = listOf(
+                delivery(seqNum = 200, pumpTimeSec = 1200, bolusID = 1, deliveredTotal = 2000),
+                delivery(seqNum = 400, pumpTimeSec = 1400, bolusID = 2, deliveredTotal = 4000)
+            ),
+            repoLogs = repo
+        )
+
+        val carbTreatments = treatments.filter { it.eventType == "Carb Correction" }
+        assertEquals(2, carbTreatments.size)
+        assertEquals(1, carbTreatments.count { it.syncIdentifier == "100" })
+        assertEquals(20.0, carbTreatments.first { it.syncIdentifier == "100" }.carbs!!, 0.001)
+        assertEquals(1, carbTreatments.count { it.syncIdentifier == "300" })
+        assertEquals(25.0, carbTreatments.first { it.syncIdentifier == "300" }.carbs!!, 0.001)
     }
 }
