@@ -638,7 +638,7 @@ class CommService : Service(), CommServiceCallbacks {
                 if (Prefs(applicationContext).nightscoutSyncAfterFetch()) {
                     val prefs = applicationContext.getSharedPreferences("controlx2", Context.MODE_PRIVATE)
                     val config = NightscoutSyncConfig.load(prefs)
-                    if (config.enabled && !NightscoutSyncWorker.getInstance(applicationContext, prefs, pumpSid).isRunning()) {
+                    if (config.enabled && !NightscoutSyncWorker.getInstance(applicationContext, prefs, pumpSid).isSyncing()) {
                         Timber.i("sync after fetch: triggering Nightscout sync")
                         NightscoutSyncWorker.getInstance(applicationContext, prefs, pumpSid).syncNow()
                     }

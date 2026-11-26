@@ -36,6 +36,10 @@ class NightscoutSyncWorker(
     private val handler = Handler(Looper.getMainLooper())
     private var syncRunnable: Runnable? = null
     private var isRunning = false
+    // True while a syncAll is in flight. Read by sync-after-fetch to avoid launching a
+    // concurrent sync; distinct from isRunning, which only tracks the periodic schedule.
+    @Volatile
+    private var syncing = false
 
     /**
      * Start periodic sync
@@ -72,19 +76,38 @@ class NightscoutSyncWorker(
     }
 
     /**
-     * Whether the periodic sync worker is currently running. Used by sync-after-fetch to
-     * avoid triggering a concurrent syncAll while a periodic sync is in progress.
+     * Whether the periodic sync worker is currently running.
      */
     fun isRunning(): Boolean = isRunning
 
     /**
-     * Trigger an immediate sync (does not affect periodic schedule)
+     * Whether a syncAll is currently in flight. sync-after-fetch reads this to avoid launching a
+     * concurrent sync; the periodic schedule (isRunning) is not a reliable proxy for that.
+     */
+    fun isSyncing(): Boolean = syncing
+
+    /**
+     * Run a single sync, skipping if one is already in flight. [syncing] is set around
+     * [withCoordinator] so both sync-after-fetch and the periodic path converge on one guard.
+     */
+    private fun runSync() {
+        if (syncing) return
+        syncing = true
+        scope.launch {
+            try {
+                withCoordinator { it.syncAll() }
+            } finally {
+                syncing = false
+            }
+        }
+    }
+
+    /**
+     * Trigger an immediate sync (does not affect periodic schedule). Skips if a sync is in flight.
      */
     fun syncNow() {
         Timber.i("Triggering immediate Nightscout sync")
-        scope.launch {
-            withCoordinator { it.syncAll() }
-        }
+        runSync()
     }
 
     /**
@@ -141,7 +164,7 @@ class NightscoutSyncWorker(
 
         val runnable = Runnable {
             scope.launch {
-                withCoordinator { it.syncAll() }
+                runSync()
                 scheduleNextSync(intervalMinutes)
             }
         }

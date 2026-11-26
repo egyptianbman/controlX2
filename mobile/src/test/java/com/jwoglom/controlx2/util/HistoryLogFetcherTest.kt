@@ -89,4 +89,30 @@ class HistoryLogFetcherTest {
             clampGapsToFloor(gaps, 103)
         )
     }
+
+    @Test
+    fun guaranteedFillWindowStart_unknownFloorBoundsToRecentWindow() {
+        // Before the first status response the floor is unknown: bound to the recent 5k, never
+        // blast the whole retention. This is the pre-fix behaviour we must keep.
+        val latest = 167_525L
+        Assert.assertEquals(latest - InitialHistoryLogCount + 1, guaranteedFillWindowStart(latest, 0, floorKnown = false, InitialHistoryLogCount.toLong()))
+        // Even with a real low floor, unknown floor must not start the fill from 0 yet.
+        Assert.assertEquals(latest - InitialHistoryLogCount + 1, guaranteedFillWindowStart(latest, 0, floorKnown = false, 5000L))
+    }
+
+    @Test
+    fun guaranteedFillWindowStart_knownFloorFillsFromFloor() {
+        // Once the floor is known, fill from it so no recoverable band below latest-5000 is
+        // silently dropped on reconnect — the regression the fix closes.
+        val latest = 167_525L
+        Assert.assertEquals(0L, guaranteedFillWindowStart(latest, 0, floorKnown = true, InitialHistoryLogCount.toLong()))
+    }
+
+    @Test
+    fun guaranteedFillWindowStart_knownFloorAboveZero() {
+        val latest = 200_000L
+        Assert.assertEquals(130_000L, guaranteedFillWindowStart(latest, 130_000, floorKnown = true, 5000L))
+        // Unknown floor with a DB already near the top bounds to the recent 5k, above the floor.
+        Assert.assertEquals(195_001L, guaranteedFillWindowStart(latest, 130_000, floorKnown = false, 5000L))
+    }
 }

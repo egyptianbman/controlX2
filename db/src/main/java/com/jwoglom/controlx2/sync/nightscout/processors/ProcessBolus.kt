@@ -82,7 +82,6 @@ class ProcessBolus(
                 continue
             }
             val bolusID = bolus.bolusID
-            if (bolusID <= maxProcessedBolusId) continue // already uploaded in an earlier sync
             if (!seen.add(bolusID)) continue // keep only the first (start-time) entry per combo bolus
             result.add(item)
             newMax = maxOf(newMax, bolusID)

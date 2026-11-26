@@ -70,6 +70,16 @@ class HistoryLogFetcher(
     // 0 means "unknown yet" (no status response received), so the window is unclamped until then.
     private var firstSequenceNum: Long = 0
 
+    /**
+     * Set once the first HistoryLogStatusResponse arrives. A response can legitimately set
+     * firstSequenceNum back to 0 (this pump retains its whole history from seqId 0), so 0 alone
+     * can't distinguish "unknown yet" from "floor really is 0". The backfill keys the
+     * guaranteed-fill floor on this: before it, bound the window to the recent 5k; once it, fill
+     * from firstSequenceNum so no recoverable band below latest-5000 is ever silently dropped.
+     */
+    @Volatile
+    private var floorKnown: Boolean = false
+
     private val triggerRangeMutex = Mutex()
     private val statusResponseLock = Mutex()
     private val streamResponseLock = Mutex()
@@ -209,6 +219,7 @@ class HistoryLogFetcher(
         Timber.i("HistoryLogFetcher.onStatusResponse")
         // Refresh the retention floor; both tiers clamp to it.
         firstSequenceNum = message.firstSequenceNum
+        floorKnown = true
         val last = message.lastSequenceNum
 
         // Recent tier: pull the most recent RECENT_WINDOW_LOGS records every cycle. This is the
@@ -290,7 +301,11 @@ class HistoryLogFetcher(
         val span = cursor?.let { latest - it + 1 } ?: 0L
 
         if (cursor == null || span < InitialHistoryLogCount) {
-            val windowStart = max(latest - InitialHistoryLogCount + 1, firstSequenceNum)
+            // Guaranteed-fill window: once we know the retention floor, fill from it so no
+            // recoverable band below latest-5000 is ever silently dropped on reconnect. Before
+            // the first status response the floor is unknown (firstSequenceNum==0 is ambiguous
+            // with a real floor of 0), so bound to the recent 5k until then.
+            val windowStart = guaranteedFillWindowStart(latest, firstSequenceNum, floorKnown, InitialHistoryLogCount.toLong())
             val gaps = getMissingIds(
                 historyLogRepo.getAllIds(pumpSid, windowStart, latest), windowStart, latest
             )
@@ -350,3 +365,16 @@ fun clampGapsToFloor(gaps: List<LongRange>, firstSequenceNum: Long): List<LongRa
     }
     return clamped
 }
+/**
+ * Window start for the backfill's guaranteed-fill pass. Once the retention floor is known, fill
+ * from it so every recoverable record in [floor, latest] is refetched and no band below
+ * latest-historyCount+1 is silently dropped on reconnect. Before the first status response the
+ * floor is unknown (firstSequenceNum==0 is ambiguous with a real floor of 0), so bound to the
+ * recent [historyCount] records until then. Pure/testable mirror of the runBackfill window.
+ */
+fun guaranteedFillWindowStart(
+    latest: Long,
+    firstSequenceNum: Long,
+    floorKnown: Boolean,
+    historyCount: Long,
+): Long = if (floorKnown) firstSequenceNum else max(latest - historyCount + 1, firstSequenceNum)

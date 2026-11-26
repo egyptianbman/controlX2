@@ -186,7 +186,7 @@ class Prefs(val context: Context) {
      * interval is long.
      */
     fun nightscoutSyncAfterFetch(): Boolean {
-        return prefs().getBoolean("nightscout-sync-after-fetch", false)
+        return prefs().getBoolean("nightscout-sync-after-fetch", true)
     }
 
     fun setNightscoutSyncAfterFetch(b: Boolean) {
