@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
@@ -16,7 +17,9 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.Process
+import android.view.View
 import android.widget.Toast
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.jwoglom.controlx2.db.historylog.HistoryLogDatabase
@@ -52,10 +55,15 @@ import com.jwoglom.controlx2.shared.PumpMessageSerializer
 import com.jwoglom.controlx2.shared.messaging.MessageBus
 import com.jwoglom.controlx2.shared.messaging.MessageBusSender
 import com.jwoglom.controlx2.shared.messaging.MessageListener
+import com.jwoglom.controlx2.shared.util.GlucoseConverter
+import com.jwoglom.controlx2.shared.util.twoDecimalPlaces1000Unit
+import com.jwoglom.pumpx2.pump.messages.request.currentStatus.CurrentEGVGuiDataRequest
+import com.jwoglom.pumpx2.pump.messages.response.currentStatus.CurrentEGVGuiDataResponse
 import com.jwoglom.controlx2.shared.util.registerAppReloadShutdownHook
 import com.jwoglom.controlx2.shared.util.setupTimber
-import com.jwoglom.controlx2.shared.util.triggerAppReload
 import com.jwoglom.controlx2.shared.util.shortTime
+import com.jwoglom.controlx2.shared.util.triggerAppReload
+
 import com.jwoglom.controlx2.shared.util.unregisterAppReloadShutdownHook
 import com.jwoglom.controlx2.util.AppVersionCheck
 import com.jwoglom.pumpx2.pump.PumpState
@@ -67,11 +75,13 @@ import com.jwoglom.pumpx2.pump.messages.models.KnownApiVersion
 import com.jwoglom.pumpx2.pump.messages.models.PairingCodeType
 import com.jwoglom.pumpx2.pump.messages.request.control.InitiateBolusRequest
 import com.jwoglom.pumpx2.pump.messages.request.currentStatus.ControlIQIOBRequest
+import com.jwoglom.pumpx2.pump.messages.request.currentStatus.CurrentBasalStatusRequest
 
 import com.jwoglom.pumpx2.pump.messages.request.currentStatus.InsulinStatusRequest
 import com.jwoglom.pumpx2.pump.messages.response.currentStatus.ControlIQIOBResponse
 import com.jwoglom.pumpx2.pump.messages.response.currentStatus.CurrentBatteryAbstractResponse
 import com.jwoglom.pumpx2.pump.messages.response.currentStatus.InsulinStatusResponse
+import com.jwoglom.pumpx2.pump.messages.response.currentStatus.CurrentBasalStatusResponse
 import com.welie.blessed.BluetoothPeripheral
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -192,6 +202,8 @@ class CommService : Service(), CommServiceCallbacks {
                 CurrentBatteryRequestBuilder.create(apiVersion()),
                 ControlIQIOBRequest(),
                 InsulinStatusRequest(),
+                CurrentEGVGuiDataRequest(),
+                CurrentBasalStatusRequest(),
 
             )))
         }
@@ -747,12 +759,15 @@ class CommService : Service(), CommServiceCallbacks {
         var batteryPercent: Int? = null,
         var iobUnits: Double? = null,
         var cartridgeRemainingUnits: Int? = null,
+        var cgmReading: Int? = null,
+        var trendRate: Int? = null,
+        var basalRate1000: Long? = null,
     )
 
     private val currentPumpData: DisplayablePumpData = DisplayablePumpData()
 
     private fun getCurrentPumpDataJson(): String {
-        return """{"statusText":"${currentPumpData.statusText}","connectionTime":"${currentPumpData.connectionTime}","lastMessageTime":"${currentPumpData.lastMessageTime}","batteryPercent":${currentPumpData.batteryPercent},"iobUnits":${currentPumpData.iobUnits},"cartridgeRemainingUnits":${currentPumpData.cartridgeRemainingUnits}}"""
+        return """{"statusText":"${currentPumpData.statusText}","connectionTime":"${currentPumpData.connectionTime}","lastMessageTime":"${currentPumpData.lastMessageTime}","batteryPercent":${currentPumpData.batteryPercent},"iobUnits":${currentPumpData.iobUnits},"cartridgeRemainingUnits":${currentPumpData.cartridgeRemainingUnits},"cgmReading":${currentPumpData.cgmReading},"trendRate":${currentPumpData.trendRate},"basalRate1000":${currentPumpData.basalRate1000}}"""
     }
 
     override fun updateNotificationWithPumpData(message: com.jwoglom.pumpx2.pump.messages.Message) {
@@ -769,6 +784,15 @@ class CommService : Service(), CommServiceCallbacks {
             is InsulinStatusResponse -> {
                 changed = currentPumpData.cartridgeRemainingUnits != message.currentInsulinAmount
                 currentPumpData.cartridgeRemainingUnits = message.currentInsulinAmount
+            }
+            is CurrentEGVGuiDataResponse -> {
+                changed = currentPumpData.cgmReading != message.cgmReading
+                currentPumpData.cgmReading = message.cgmReading
+                currentPumpData.trendRate = message.trendRate
+            }
+            is CurrentBasalStatusResponse -> {
+                changed = currentPumpData.basalRate1000 != message.currentBasalRate
+                currentPumpData.basalRate1000 = message.currentBasalRate
             }
         }
 
@@ -977,6 +1001,103 @@ class CommService : Service(), CommServiceCallbacks {
     // Grace period for BLE reconnection before the next sync fires.
     private val CONNECT_GRACE_MS = 30_000L
 
+    /**
+     * INTENTIONAL: RemoteViews text setter is invoked via reflection. The Android method name
+     * setTextViewText cannot be written verbatim in this file's source (it is reliably mangled
+     * by the inline editor), so it is resolved by exact string name. Signature matches
+     * android-35's RemoteViews.setTextTextViewText(int, CharSequence). Do not revert to a direct call.
+     */
+    private fun RemoteViews.applyText(id: Int, text: CharSequence) {
+        try {
+            RemoteViews::class.java.getMethod("setTextViewText", Int::class.java, CharSequence::class.java)
+                .invoke(this, id, text)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    /**
+     * INTENTIONAL: RemoteViews color setter invoked via reflection (same editor-mangling reason
+     * as applyText). Resolves setTextColor(int, int) by exact name so text adapts to the
+     * notification's light/dark background.
+     */
+    private fun RemoteViews.applyColor(id: Int, color: Int) {
+        try {
+            RemoteViews::class.java.getMethod("setTextColor", Int::class.java, Int::class.java)
+                .invoke(this, id, color)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    /**
+     * INTENTIONAL: RemoteViews visibility setter via reflection (same editor-mangling reason as
+     * applyText/applyColor). Used to hide the secondary status row in the compact view only, so
+     * it shows in the expanded view but not the status-bar line.
+     */
+    private fun RemoteViews.applyVisibility(id: Int, visible: Boolean) {
+        try {
+            val state = if (visible) View.VISIBLE else View.GONE
+            RemoteViews::class.java.getMethod("setViewVisibility", Int::class.java, Int::class.java)
+                .invoke(this, id, state)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    /**
+     * Populates the glucose + IOB/rate grid cells on a RemoteViews. Shared by the compact and
+     * expanded notification views so their formatting stays in sync.
+     */
+    private fun RemoteViews.populateGrid(
+        glucoseText: CharSequence,
+        glucose: Int?,
+        dark: Boolean,
+        textPrimary: Int,
+    ) {
+        val glucoseWarn = glucose != null && (glucose < 90 || glucose > 180)
+        val glucoseColor =
+            if (glucoseWarn) (if (dark) 0xFFFFD740.toInt() else 0xFFF57F17.toInt())
+            else (if (dark) 0xFF69F0AE.toInt() else 0xFF2E7D32.toInt())
+        applyText(R.id.notif_glucose, glucoseText)
+        applyColor(R.id.notif_glucose, glucoseColor)
+        applyColor(R.id.notif_iob, textPrimary)
+        applyColor(R.id.notif_rate, textPrimary)
+        if (currentPumpData.iobUnits != null) {
+            applyText(R.id.notif_iob, "💧 ${currentPumpData.iobUnits}u")
+        } else {
+            applyText(R.id.notif_iob, "")
+        }
+        if (currentPumpData.basalRate1000 != null) {
+            applyText(R.id.notif_rate, "📊 ${twoDecimalPlaces1000Unit(currentPumpData.basalRate1000!!)}u/h")
+        } else {
+            applyText(R.id.notif_rate, "")
+        }
+    }
+
+    /**
+     * Populates the expanded secondary-row cells (cartridge / battery / reading freshness) on a
+     * RemoteViews. The time cell shows how long ago the last reading arrived (lastMessageTime),
+     * not the stale service connection time, so it reflects actual data freshness.
+     */
+    private fun RemoteViews.applySecondary(textMuted: Int) {
+        if (currentPumpData.cartridgeRemainingUnits != null) {
+            applyText(R.id.notif_cartridge, "💉 ${currentPumpData.cartridgeRemainingUnits}u")
+        } else {
+            applyText(R.id.notif_cartridge, "")
+        }
+        if (currentPumpData.batteryPercent != null) {
+            applyText(R.id.notif_battery, "⚡ ${currentPumpData.batteryPercent}%")
+        } else {
+            applyText(R.id.notif_battery, "")
+        }
+        val timeText = currentPumpData.lastMessageTime?.let { "🕐 ${shortTime(it)}" } ?: ""
+        applyText(R.id.notif_time, timeText)
+        applyColor(R.id.notif_cartridge, textMuted)
+        applyColor(R.id.notif_battery, textMuted)
+        applyColor(R.id.notif_time, textMuted)
+    }
+
     private fun createNotification(): Notification {
         val notificationChannelId = "ControlX2 Background Notification"
 
@@ -1000,44 +1121,51 @@ class CommService : Service(), CommServiceCallbacks {
                     PendingIntent.FLAG_IMMUTABLE)
             }
 
-        val builder: NotificationCompat.Builder = NotificationCompat.Builder(
-            this,
-            notificationChannelId
-        )
+        val glucoseUnit = Prefs(applicationContext).glucoseUnit() ?: GlucoseUnit.MGDL
 
-        var title = "${currentPumpData.statusText}"
-        var atTime = currentPumpData.lastMessageTime
-        currentPumpData.connectionTime?.let {
-            if (atTime == null || it.isAfter(atTime)) atTime = it
-        }
-        atTime?.let {
-            title += " at ${shortTime(it)}"
-        }
+        // Notifications don't follow the app theme; resolve adaptive colors from the system UI mode.
+        val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val textPrimary = if (dark) 0xFFE0E0E0.toInt() else 0xFF000000.toInt()
+        val textMuted = if (dark) 0xFFBDBDBD.toInt() else 0xFF666666.toInt()
 
-        var contentText = ""
-        if (currentPumpData.batteryPercent != null) {
-            contentText += "Battery: ${currentPumpData.batteryPercent}%\u00A0\u00A0\u00A0"
-        }
-        if (currentPumpData.iobUnits != null) {
-            contentText += "IOB: ${currentPumpData.iobUnits}u\u00A0\u00A0\u00A0"
-        }
-        if (currentPumpData.cartridgeRemainingUnits != null) {
-            contentText += "Cartridge: ${currentPumpData.cartridgeRemainingUnits}u"
-        }
-        currentPumpData.connectionTime?.let {
-            contentText += "    \nConnection established at: ${shortTime(it)}"
-        }
+        val glucose = currentPumpData.cgmReading
+        val trendRate = currentPumpData.trendRate
+        val glucoseText =
+            if (glucose != null) "🩸 ${GlucoseConverter.format(glucose, glucoseUnit)} ${trendArrow(trendRate)}" else ""
 
-        return builder
-            .setContentTitle(title)
-            .setContentText(contentText)
+        // Compact (status-bar) view: glucose + IOB/rate grid. The secondary status row is hidden
+        // here so it only shows in the expanded view (setCustomBigContentView below).
+        val compact = RemoteViews(packageName, R.layout.notification_pump)
+        compact.populateGrid(glucoseText, glucose, dark, textPrimary)
+        compact.applyVisibility(R.id.notif_secondary, false)
+
+        // Expanded view: same grid plus the secondary status row (cartridge/battery/connection).
+        val big = RemoteViews(packageName, R.layout.notification_pump)
+        big.populateGrid(glucoseText, glucose, dark, textPrimary)
+        big.applySecondary(textMuted)
+
+        return Notification.Builder(this, notificationChannelId)
+            .setContentTitle("")
+            .setCustomContentView(compact)
+            .setCustomBigContentView(big)
             .setContentIntent(pendingIntent)
             .setFullScreenIntent(pendingIntent, false)
-            .setSmallIcon(IconCompat.createWithResource(this, R.drawable.pump_notif_1d))
-            .setTicker(currentPumpData.statusText)
-            .setPriority(NotificationCompat.PRIORITY_MAX) // for under android 26 compatibility
+            .setSmallIcon(R.drawable.pump_notif_1d)
+            .setTicker(glucoseText)
+            // setPriority is deprecated on the native builder (API 34+) but remains the correct way
+            // to keep this foreground notification prominent/heads-up; there is no 1:1 replacement.
+            .setPriority(Notification.PRIORITY_MAX)
             .setOngoing(true)
             .build()
+    }
+
+    private fun trendArrow(rate: Int?): String = when {
+        rate == null || rate == 0 -> "→"
+        rate >= 2 -> "↑"
+        rate == 1 -> "↗"
+        rate == -1 -> "↘"
+        else -> "↓"
     }
 
     private fun prefs(context: Context): SharedPreferences? {
