@@ -211,23 +211,35 @@ class CommService : Service(), CommServiceCallbacks {
 
     // --- Stuck reconnect detection ---
     // If we haven't been able to connect to the pump for longer than the threshold,
-    // schedule a service restart to reset everything. This handles cases where BLE
-    // auto-reconnect keeps failing (e.g. auth retry limit hit during setup) and the
-    // phone is stuck in a "reconnecting" state.
+    // reload the app to reset everything. This handles cases where BLE auto-reconnect
+    // keeps failing (e.g. pumpX2's ReconnectPaused after repeated auth no-replies)
+    // and the phone is stuck in a "reconnecting" state.
     private val reconnectRestartThresholdMs: Long = 1000L * 60 * 2L // 2 minutes
-    private var reconnectRestartPending = false
+    // Cooldown so chronic flapping can't turn the reload into a process-exit loop.
+    private val reconnectReloadCooldownMs: Long = 1000L * 60 * 10L // 10 minutes
+    private var lastReconnectReloadAtMs = 0L
     private val reconnectRestartTask = object : Runnable {
         override fun run() {
-            pumpCommHandler?.let { handler ->
-                if (!handler.isConnected) {
-                    val lastConnect = pumpCommState.lastSuccessfulConnectTime
-                    if (lastConnect != null) {
-                        val elapsed = System.currentTimeMillis() - lastConnect.toEpochMilli()
-                        if (elapsed > reconnectRestartThresholdMs) {
-                            Timber.w("Stuck reconnect detected (last connect ${elapsed / 1000}s ago); scheduling service restart")
-                            rescheduleRestartIfEnabled()
-                            reconnectRestartPending = true
-                        }
+            val handler = pumpCommHandler
+            if (handler != null && !handler.isConnected) {
+                val lastConnect = pumpCommState.lastSuccessfulConnectTime
+                if (lastConnect != null) {
+                    val elapsed = System.currentTimeMillis() - lastConnect.toEpochMilli()
+                    if (elapsed > reconnectRestartThresholdMs &&
+                        System.currentTimeMillis() - lastReconnectReloadAtMs >= reconnectReloadCooldownMs
+                    ) {
+                        Timber.w("Stuck reconnect detected (last connect ${elapsed / 1000}s ago); reloading app")
+                        lastReconnectReloadAtMs = System.currentTimeMillis()
+                        // INTENTIONAL: triggerAppReload (graceful GATT teardown + process cold
+                        // start) is the proven recovery. A plain startService is a no-op for a
+                        // live service (onStartCommand "already running, ignoring"), and
+                        // in-process state (pumpX2 failure window, blessed central manager)
+                        // can wedge without a full restart. If the background activity launch
+                        // is blocked, the process still exits and onDestroy's restart alarm
+                        // resurrects the service. The cooldown prevents an exit loop under
+                        // chronic flapping.
+                        triggerAppReload(applicationContext)
+                        return
                     }
                 }
             }
@@ -235,14 +247,6 @@ class CommService : Service(), CommServiceCallbacks {
                 Handler(looper).postDelayed(this, 30_000) // check every 30 seconds
             }
         }
-    }
-
-    /**
-     * Cancels any pending reconnect restart. Called when we successfully reconnect
-     * so a stale restart doesn't fire after the phone has recovered.
-     */
-    private fun cancelReconnectRestart() {
-        reconnectRestartPending = false
     }
 
     fun isPumpReadyForHistoryFetch(): Boolean {
@@ -345,6 +349,16 @@ class CommService : Service(), CommServiceCallbacks {
 
             pumpCommHandler?.postDelayed(periodicUpdateTask, periodicUpdateIntervalMs())
             pumpCommHandler?.postDelayed(checkForUpdatesTask, checkForUpdatesDelayMs)
+            // Stuck-reconnect watchdog: must be armed here (not in the init block), because
+            // it posts on serviceLooper, which onCreate is the first thing to assign. The old
+            // init-block scheduling was a silent no-op while serviceLooper was still null, so
+            // the watchdog never ran and a genuinely stuck reconnect needed a manual restart.
+            pumpCommHandler?.postDelayed(reconnectRestartTask, 30_000)
+            // INTENTIONAL: armed in onCreate for the same reason as the reconnect watchdog
+            // above — it posts on serviceLooper, which onCreate is the first thing to assign.
+            // Scheduling it in the init block was a silent no-op while serviceLooper was null,
+            // so the periodic history-log backfill never ran.
+            pumpCommHandler?.postDelayed(historyLogBackfillTask, historyLogBackfillIntervalMs)
         }
 
 
@@ -553,7 +567,6 @@ class CommService : Service(), CommServiceCallbacks {
 
     // --- Sync/dispatch callbacks ---
     override fun onPumpConnectedSync(pumpSid: Int) {
-        cancelReconnectRestart()
         val ctx = applicationContext
         NightscoutSyncWorker.startIfEnabled(ctx, ctx.getSharedPreferences("controlx2", Context.MODE_PRIVATE), pumpSid)
     }
